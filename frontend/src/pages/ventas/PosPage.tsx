@@ -602,6 +602,7 @@ export default function PosPage() {
       const payload = {
         cliente_id: Number(activeClienteId),
         estado: estadoPedido,
+        origen: 'pos' as const,
         descuento_pct: descuentoPct,
         impuesto_pct: 0,
         notas: (notasGenerales.trim() || 'Venta efectuada en Terminal POS') + shippingNote,

@@ -445,6 +445,12 @@ $app->group('/api/v1', function (RouteCollectorProxy $api) use ($config, $auth, 
         $g->get('[/]',                  function ($req, $res) use ($container) {
             return $container->get(PedidosController::class)->index($req, $res);
         });
+        $g->get('/tienda/avisos', function ($req, $res) use ($container) {
+            return $container->get(PedidosController::class)->avisosTienda($req, $res);
+        });
+        $g->put('/{id:[0-9]+}/atendido', function ($req, $res, $args) use ($container) {
+            return $container->get(PedidosController::class)->marcarAtendido($req, $res, $args);
+        });
         $g->get('/items[/]',            function ($req, $res) use ($container) {
             return $container->get(PedidosController::class)->itemsIndex($req, $res);
         });

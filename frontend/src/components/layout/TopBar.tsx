@@ -1,10 +1,12 @@
-import { Bell, Menu, User2 } from 'lucide-react'
+import { Menu, User2 } from 'lucide-react'
+import { PedidosTiendaBell } from './PedidosTiendaBell'
 import { useLocation } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
 
 const PAGE_TITLES: Record<string, string> = {
   '/': 'Dashboard',
-  '/pedidos': 'Ventas',
+  '/pedidos': 'Ventas del local',
+  '/pedidos/tienda': 'Pedidos tienda',
   '/pedidos/nuevo': 'Nuevo Pedido',
   '/clientes': 'Clientes',
   '/productos': 'Productos',
@@ -61,10 +63,7 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
 
       {/* Right actions */}
       <div className="flex items-center gap-3 ml-auto bg-white px-3 py-1.5 rounded-full card-shadow">
-        <button className="relative flex h-9 w-9 items-center justify-center rounded-full bg-slate-50 transition-colors hover:bg-slate-100">
-          <Bell className="h-4 w-4 text-slate-500" />
-          <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-primary ring-2 ring-white" />
-        </button>
+        <PedidosTiendaBell userId={user?.id} />
 
         <div className="flex items-center gap-2">
           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-brand-purple to-secondary text-sm font-bold text-white shadow-sm shadow-brand-purple/20">

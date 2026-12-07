@@ -43,7 +43,8 @@ export const navGroups: NavGroup[] = [
     label: 'Ventas',
     items: [
       { to: '/pos', label: 'Venta POS', icon: <CreditCard className="h-5 w-5 shrink-0" /> },
-      { to: '/pedidos', label: 'Pedidos', icon: <Package className="h-5 w-5 shrink-0" /> },
+      { to: '/pedidos', label: 'Ventas del local', icon: <Package className="h-5 w-5 shrink-0" />, end: true },
+      { to: '/pedidos/tienda', label: 'Pedidos tienda', icon: <Store className="h-5 w-5 shrink-0" /> },
       { to: '/devoluciones', label: 'Cambios y reintegros', icon: <CreditCard className="h-5 w-5 shrink-0" /> },
       { to: '/clientes', label: 'Clientes', icon: <Users className="h-5 w-5 shrink-0" /> },
       { to: '/productos', label: 'Productos', icon: <ShoppingBag className="h-5 w-5 shrink-0" /> },

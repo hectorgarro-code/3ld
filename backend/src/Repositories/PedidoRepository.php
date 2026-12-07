@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Services\PedidosTienda;
 use PDO;
 use Exception;
 
@@ -113,6 +114,7 @@ class PedidoRepository
 
     public function findAll(array $params, int $perPage, int $offset): array
     {
+        PedidosTienda::ensureSchema($this->db);
         $q          = $params['q']          ?? '';
         $estadosStr = $params['estados']    ?? ($params['estado'] ?? '');
         $clientesStr= $params['cliente_ids'] ?? ($params['cliente_id'] ?? '');
@@ -122,6 +124,13 @@ class PedidoRepository
 
         $where = "WHERE 1=1";
         $binds = [];
+        $where .= $this->filtroOrigen($params['origen'] ?? '');
+        $where .= match ($params['bandeja'] ?? '') {
+            'sin_atender' => ' AND ' . PedidosTienda::SIN_ATENDER,
+            'pagados' => ' AND ' . PedidosTienda::PAGO,
+            'pendientes' => ' AND NOT COALESCE((' . PedidosTienda::PAGO . '), FALSE)',
+            default => '',
+        };
 
         if (!empty($q)) {
             $where  .= " AND (p.numero_pedido LIKE ? OR c.nombre LIKE ?)";
@@ -142,7 +151,7 @@ class PedidoRepository
         }
 
         $stmtCount = $this->db->prepare(
-            "SELECT COUNT(*) FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id {$where}"
+            "SELECT COUNT(*) FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id LEFT JOIN pedido_origen o ON o.pedido_id = p.id {$where}"
         );
         $stmtCount->execute($binds);
         $total = (int) $stmtCount->fetchColumn();
@@ -150,6 +159,9 @@ class PedidoRepository
         $sql = "SELECT p.id, p.numero_pedido, p.estado, p.subtotal, p.descuento_pct,
                        p.impuesto_pct, p.total, p.fecha_entrega_estimada,
                        p.fecha_entrega_real, p.notas, p.created_at, p.updated_at,
+                       p.mercadopago_status,
+                       " . PedidosTienda::ORIGEN . " AS origen,
+                       " . PedidosTienda::CAMPOS . ",
                        (SELECT COALESCE(SUM(pi.cantidad * COALESCE(pi.costo_unitario, pr.precio_costo, 0)), 0)
                         FROM pedido_items pi LEFT JOIN productos pr ON pr.id = pi.producto_id
                         WHERE pi.pedido_id = p.id AND pi.estado <> 'anulado') AS costo_total,
@@ -160,14 +172,21 @@ class PedidoRepository
                        c.email AS cliente_email, c.telefono AS cliente_telefono
                 FROM pedidos p
                 LEFT JOIN clientes c ON c.id = p.cliente_id
+                LEFT JOIN pedido_origen o ON o.pedido_id = p.id
                 {$where}
-                ORDER BY p.created_at DESC
+                ORDER BY " . (($params['origen'] ?? '') === 'tienda' ? 'COALESCE(o.pago_at, p.created_at)' : 'p.created_at') . " DESC, p.id DESC
                 LIMIT {$perPage} OFFSET {$offset}";
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($binds);
         $pedidos = $stmt->fetchAll();
         foreach ($pedidos as &$pedido) {
+            if ($pedido['origen'] === 'tienda') {
+                $ficha = PedidosTienda::ficha($pedido);
+                $pedido['entrega_tienda'] = $ficha['entrega'] ?? null;
+                $pedido['comprador_tienda'] = $ficha['nombre'] ?? null;
+            }
+            unset($pedido['compra']);
             $pedido['costo_total'] = round((float)$pedido['costo_total'], 2);
             $pedido['margen_bruto'] = round((float)$pedido['total'] - $pedido['costo_total'], 2);
             $pedido['margen'] = (float)$pedido['total'] > 0
@@ -178,19 +197,36 @@ class PedidoRepository
         return ['data' => $pedidos, 'total' => $total];
     }
 
+    private function filtroOrigen(mixed $origen): string
+    {
+        $campo = PedidosTienda::ORIGEN;
+        return match ($origen) {
+            'tienda' => " AND {$campo} = 'tienda'",
+            'local' => " AND {$campo} IN ('pos', 'manual')",
+            'sin_confirmar' => " AND {$campo} = 'sin_confirmar'",
+            'no_tienda' => " AND {$campo} <> 'tienda'",
+            default => '',
+        };
+    }
+
     public function findById(int $id): ?array
     {
+        PedidosTienda::ensureSchema($this->db);
         $stmt = $this->db->prepare(
             "SELECT p.*, c.nombre AS cliente_nombre, c.email AS cliente_email,
-                    c.telefono AS cliente_telefono, c.empresa AS cliente_empresa
+                    c.telefono AS cliente_telefono, c.empresa AS cliente_empresa,
+                    " . PedidosTienda::ORIGEN . " AS origen, " . PedidosTienda::CAMPOS . "
              FROM pedidos p
              LEFT JOIN clientes c ON c.id = p.cliente_id
+             LEFT JOIN pedido_origen o ON o.pedido_id = p.id
              WHERE p.id = ?"
         );
         $stmt->execute([$id]);
         $pedido = $stmt->fetch();
 
         if (!$pedido) return null;
+        $pedido['compra_tienda'] = $pedido['origen'] === 'tienda' ? PedidosTienda::ficha($pedido) : null;
+        unset($pedido['compra']);
 
         $stmtItems = $this->db->prepare(
             "SELECT pi.*, pr.nombre AS producto_nombre, pr.sku AS producto_sku,
@@ -256,6 +292,7 @@ class PedidoRepository
 
     public function create(array $body, ?int $usuarioId): array
     {
+        PedidosTienda::ensureSchema($this->db);
         $this->db->beginTransaction();
 
         try {
@@ -280,6 +317,7 @@ class PedidoRepository
             ]);
 
             $pedidoId = (int) $this->db->lastInsertId();
+            (new PedidosTienda($this->db))->registrar($pedidoId, ($body['origen'] ?? '') === 'pos' ? 'pos' : 'manual');
 
             $items = $body['items'] ?? [];
             foreach ($items as $item) {
@@ -667,6 +705,7 @@ class PedidoRepository
 
     public function findAllItems(array $params, int $perPage, int $offset): array
     {
+        PedidosTienda::ensureSchema($this->db);
         $q          = $params['q']          ?? '';
         $estadosStr = $params['estados']    ?? ($params['estado'] ?? '');
         $clientesStr= $params['cliente_ids'] ?? ($params['cliente_id'] ?? '');
@@ -676,6 +715,7 @@ class PedidoRepository
 
         $where = "WHERE 1=1";
         $binds = [];
+        $where .= $this->filtroOrigen($params['origen'] ?? '');
 
         if (!empty($q)) {
             $where  .= " AND (pi.descripcion LIKE ? OR pr.nombre LIKE ? OR c.nombre LIKE ? OR p.numero_pedido LIKE ?)";
@@ -700,6 +740,7 @@ class PedidoRepository
              LEFT JOIN pedidos p ON p.id = pi.pedido_id
              LEFT JOIN productos pr ON pr.id = pi.producto_id
              LEFT JOIN clientes c ON c.id = p.cliente_id
+                LEFT JOIN pedido_origen o ON o.pedido_id = p.id
              {$where}"
         );
         $stmtCount->execute($binds);
@@ -709,11 +750,13 @@ class PedidoRepository
                        pr.variante AS producto_variante,
                        COALESCE(NULLIF(pi.archivo_url, ''), pr.archivo_url) AS archivo_url,
                        p.numero_pedido, p.fecha_entrega_estimada, p.created_at AS pedido_fecha,
+                        " . PedidosTienda::ORIGEN . " AS origen,
                        c.id AS cliente_id, c.nombre AS cliente_nombre, p.descuento_pct AS pedido_descuento_pct
                 FROM pedido_items pi
                 LEFT JOIN pedidos p ON p.id = pi.pedido_id
                 LEFT JOIN productos pr ON pr.id = pi.producto_id
                 LEFT JOIN clientes c ON c.id = p.cliente_id
+                LEFT JOIN pedido_origen o ON o.pedido_id = p.id
                 {$where}
                 ORDER BY p.created_at DESC
                 LIMIT {$perPage} OFFSET {$offset}";
@@ -848,7 +891,7 @@ class PedidoRepository
 
     private function actualizarStockItem(int $itemId, string $nuevoEstado): void
     {
-        $stmtItem = $this->db->prepare("SELECT producto_id, cantidad, stock_descontado FROM pedido_items WHERE id = ? FOR UPDATE");
+        $stmtItem = $this->db->prepare("SELECT producto_id, pedido_id, cantidad, stock_descontado FROM pedido_items WHERE id = ? FOR UPDATE");
         $stmtItem->execute([$itemId]);
         $item = $stmtItem->fetch();
 
@@ -856,6 +899,11 @@ class PedidoRepository
 
         $debeEstarDescontado = in_array($nuevoEstado, ['entregado', 'cobrado'], true);
         $estaDescontado = (bool) $item['stock_descontado'];
+        if ($estaDescontado && !$debeEstarDescontado && $nuevoEstado !== 'anulado') {
+            $pago = $this->db->prepare("SELECT mercadopago_status FROM pedidos WHERE id = ?");
+            $pago->execute([$item['pedido_id']]);
+            $debeEstarDescontado = $pago->fetchColumn() === 'approved';
+        }
 
         if ($debeEstarDescontado && !$estaDescontado) {
             $this->aplicarAutoConsumoItem($item['producto_id'], (float)$item['cantidad']);

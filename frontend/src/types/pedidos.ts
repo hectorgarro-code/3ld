@@ -30,7 +30,21 @@ export interface PedidoItem {
   archivo_url?: string
 }
 
+export type PedidoOrigen = 'tienda' | 'pos' | 'manual' | 'sin_confirmar'
+
+export interface CompraTienda {
+  nombre: string
+  telefono: string
+  email: string
+  entrega: string
+  direccion?: string
+  cp?: string
+  notas?: string
+  costo_envio?: number
+}
+
 export interface PedidoItemFlattened extends PedidoItem {
+  origen?: PedidoOrigen
   producto_variante?: string
   numero_pedido: string
   fecha_entrega_estimada?: string | null
@@ -54,6 +68,17 @@ export interface PedidoHistorial {
 
 export interface Pedido {
   id: number
+  origen?: PedidoOrigen
+  mercadopago_status?: string | null
+  mercadopago_payment_id?: string | null
+  pago_at?: string | null
+  atendido_at?: string | null
+  aviso_enviado_at?: string | null
+  aviso_intentos?: number
+  stock_pendiente?: number | null
+  compra_tienda?: CompraTienda | null
+  entrega_tienda?: string | null
+  comprador_tienda?: string | null
   numero_pedido: string
   cliente_id: number
   cliente?: Cliente

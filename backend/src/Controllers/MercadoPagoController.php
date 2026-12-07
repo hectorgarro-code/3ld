@@ -6,8 +6,9 @@ namespace App\Controllers;
 
 use App\Helpers\Response;
 use App\Helpers\ReceiptAccess;
-use App\Helpers\PaymentVerification;
 use App\Services\CheckoutQuote;
+use App\Services\PedidosTienda;
+use App\Services\AvisosPedidosTienda;
 use PDO;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -172,6 +173,12 @@ class MercadoPagoController
         $cfg = $this->getStoredConfig();
         $isConfigured = !empty($cfg['activo']) && !empty($cfg['access_token']);
 
+        try {
+            PedidosTienda::ensureSchema($this->db);
+            (new AvisosPedidosTienda($this->db, $this->config))->reintentarAlTerminarSolicitud();
+        } catch (Throwable $e) {
+            error_log('3LD: no se pudo verificar la cola de correo del taller.');
+        }
         return Response::success([
             'enabled'    => $isConfigured,
             'public_key' => $isConfigured ? ($cfg['public_key'] ?? '') : '',
@@ -199,6 +206,7 @@ class MercadoPagoController
 
     public function createPreference(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
+        $lockName = null;
         try {
             $cfg = $this->getStoredConfig();
             if (empty($cfg['activo']) || empty($cfg['access_token'])) {
@@ -206,6 +214,10 @@ class MercadoPagoController
             }
 
             $body = (array) $request->getParsedBody();
+            $checkoutKey = strtolower($request->getHeaderLine('X-Checkout-Key'));
+            if (!preg_match('/^[a-f0-9]{64}$/D', $checkoutKey)) {
+                return Response::error('Actualizá la página y volvé a abrir el carrito para iniciar el pago.', 400);
+            }
             $items = (array) ($body['items'] ?? []);
             if (empty($items)) {
                 return Response::error('El carrito está vacío.', 400);
@@ -234,7 +246,6 @@ class MercadoPagoController
             }
             $notas = trim((string)($body['notas'] ?? ''));
 
-            // 1. Obtener o crear cliente
             $nombreComprador = trim((string)($comprador['nombre'] ?? 'Cliente Tienda Online'));
             if (empty($nombreComprador)) {
                 $nombreComprador = 'Cliente Tienda Online';
@@ -243,85 +254,135 @@ class MercadoPagoController
             $telComprador = trim((string)($comprador['telefono'] ?? ''));
             $dirComprador = trim((string)($comprador['direccion'] ?? ''));
 
-            $clienteId = null;
-            if (!empty($emailComprador)) {
-                $stmtC = $this->db->prepare("SELECT id FROM clientes WHERE email = ? AND activo = 1 LIMIT 1");
-                $stmtC->execute([$emailComprador]);
-                $clienteId = $stmtC->fetchColumn() ?: null;
+            if (trim((string) ($comprador['nombre'] ?? '')) === '' || $telComprador === '') {
+                return Response::error('Ingresá tu nombre y teléfono para continuar.', 422);
             }
-
-            if (!$clienteId && !empty($telComprador)) {
-                $stmtC = $this->db->prepare("SELECT id FROM clientes WHERE telefono = ? AND activo = 1 LIMIT 1");
-                $stmtC->execute([$telComprador]);
-                $clienteId = $stmtC->fetchColumn() ?: null;
+            if (mb_strlen($nombreComprador) > 150 || mb_strlen($telComprador) > 30 || mb_strlen($emailComprador) > 180
+                || ($emailComprador !== '' && !filter_var($emailComprador, FILTER_VALIDATE_EMAIL))) {
+                return Response::error('Revisá el nombre, el teléfono y el email ingresados.', 422);
             }
-
-            if ($clienteId) {
-                $stmtUpdC = $this->db->prepare(
-                    "UPDATE clientes SET
-                        nombre = IF(nombre = '' OR nombre = 'Cliente Tienda Online', ?, nombre),
-                        telefono = IF(telefono IS NULL OR telefono = '', ?, telefono),
-                        direccion = IF(direccion IS NULL OR direccion = '', ?, direccion),
-                        updated_at = NOW()
-                     WHERE id = ?"
-                );
-                $stmtUpdC->execute([
-                    $nombreComprador,
-                    !empty($telComprador) ? $telComprador : null,
-                    !empty($dirComprador) ? $dirComprador : null,
-                    $clienteId,
-                ]);
-            } else {
-                $stmtNew = $this->db->prepare(
-                    "INSERT INTO clientes (nombre, email, telefono, direccion, tipo_cliente, notas, activo, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, 'minorista', 'Registrado desde Checkout Tienda Web', 1, NOW(), NOW())"
-                );
-                $stmtNew->execute([
-                    $nombreComprador,
-                    !empty($emailComprador) ? $emailComprador : null,
-                    !empty($telComprador) ? $telComprador : null,
-                    !empty($dirComprador) ? $dirComprador : null,
-                ]);
-                $clienteId = (int)$this->db->lastInsertId();
+            $compra = [
+                'nombre' => $nombreComprador, 'telefono' => $telComprador, 'email' => $emailComprador,
+                'entrega' => $envio['tipo'], 'direccion' => trim((string) ($envio['direccion'] ?? '')),
+                'cp' => trim((string) ($envio['postal_code'] ?? '')), 'notas' => $notas,
+                'costo_envio' => $costoEnvio,
+            ];
+            if ($compra['cp'] !== '') {
+                $compra['direccion'] = trim((string) ($body['envio']['direccion'] ?? ''));
             }
-
             $total = $subtotal + $costoEnvio;
+            $checkoutHash = hash('sha256', json_encode([
+                $compra, $total, array_map(static fn(array $item) => [
+                    $item['prod_id'], $item['quantity'], $item['unit_price'], $item['color'], $item['selected_piece_ids'],
+                ], $validatedItems),
+            ], JSON_THROW_ON_ERROR));
 
-            // Generar número de pedido único
-            $numeroPedido = 'WEB-' . date('ymd') . '-' . str_pad((string)mt_rand(1, 9999), 4, '0', STR_PAD_LEFT);
-
-            $stmtPed = $this->db->prepare(
-                "INSERT INTO pedidos (numero_pedido, cliente_id, estado, subtotal, total, saldo_pendiente, notas, created_at, updated_at)
-                 VALUES (?, ?, 'presupuesto', ?, ?, ?, ?, NOW(), NOW())"
-            );
-            $notasPedido = "Pedido Tienda Online\nComprador: {$nombreComprador}\nTel: {$telComprador}\nEmail: {$emailComprador}\nEnvío: " . ($envio['tipo'] ?? 'A coordinar') . " (" . ($envio['direccion'] ?? '') . ")\n" . $notas;
-            $stmtPed->execute([$numeroPedido, $clienteId, $subtotal, $total, $total, trim($notasPedido)]);
-            $pedidoId = (int)$this->db->lastInsertId();
-
-            // Insertar items de pedido con precios verificados
-            $stmtItem = $this->db->prepare(
-                "INSERT INTO pedido_items (pedido_id, producto_id, descripcion, cantidad, precio_unit, subtotal, notas, estado, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'presupuesto', NOW())"
-            );
-            foreach ($validatedItems as $vIt) {
-                $itQty = (float)$vIt['quantity'];
-                $itPrice = (float)$vIt['unit_price'];
-                $itSub = $itQty * $itPrice;
-                $desc = $vIt['title'] . (!empty($vIt['color']) ? " (Color: {$vIt['color']})" : '');
-
-                $stmtItem->execute([$pedidoId, $vIt['prod_id'], substr($desc, 0, 300), $itQty, $itPrice, $itSub, $vIt['color'] ?? null]);
+            PedidosTienda::ensureSchema($this->db);
+            $tienda = new PedidosTienda($this->db);
+            $lock = $this->db->prepare('SELECT GET_LOCK(?, 3)');
+            $lock->execute([$checkoutKey]);
+            if ((int) $lock->fetchColumn() !== 1) {
+                return Response::error('Estamos preparando este pago. Volvé a intentar en unos segundos.', 409);
             }
+            $lockName = $checkoutKey;
+            $existing = $tienda->checkout($checkoutKey);
+            if ($existing && !hash_equals($existing['checkout_hash'], $checkoutHash)) {
+                return Response::error('El contenido de este intento cambió. Revisá el carrito antes de continuar.', 409);
+            }
+            if (($existing['estado'] ?? '') === 'anulado') {
+                return Response::error('Este pedido fue anulado. Consultanos antes de pagar.', 409);
+            }
+            if ($existing && !empty($existing['pago_url'])) {
+                return $this->checkoutResponse(
+                    (int) $existing['id'], $existing['numero_pedido'], $existing['mercadopago_preference_id'],
+                    $existing['pago_url'], $existing['mercadopago_status']
+                );
+            }
+            if ($existing) {
+                $pedidoId = (int) $existing['id'];
+                $numeroPedido = $existing['numero_pedido'];
+            } else {
+                $this->db->beginTransaction();
+                $clienteId = null;
+                if (!empty($emailComprador)) {
+                    $stmtC = $this->db->prepare("SELECT id FROM clientes WHERE email = ? AND activo = 1 LIMIT 1");
+                    $stmtC->execute([$emailComprador]);
+                    $clienteId = $stmtC->fetchColumn() ?: null;
+                }
 
-            if ($costoEnvio > 0) {
-                $stmtItem->execute([
-                    $pedidoId,
-                    null,
-                    'Costo de Envío: ' . ($envio['tipo'] ?? 'Correo / Andreani'),
-                    1,
-                    $costoEnvio,
-                    $costoEnvio,
-                    'Destino: ' . ($envio['direccion'] ?? ''),
-                ]);
+                if (!$clienteId && !empty($telComprador)) {
+                    $stmtC = $this->db->prepare("SELECT id FROM clientes WHERE telefono = ? AND activo = 1 LIMIT 1");
+                    $stmtC->execute([$telComprador]);
+                    $clienteId = $stmtC->fetchColumn() ?: null;
+                }
+
+                if ($clienteId) {
+                    $stmtUpdC = $this->db->prepare(
+                        "UPDATE clientes SET
+                            nombre = IF(nombre = '' OR nombre = 'Cliente Tienda Online', ?, nombre),
+                            telefono = IF(telefono IS NULL OR telefono = '', ?, telefono),
+                            direccion = IF(direccion IS NULL OR direccion = '', ?, direccion),
+                            updated_at = NOW()
+                         WHERE id = ?"
+                    );
+                    $stmtUpdC->execute([
+                        $nombreComprador,
+                        !empty($telComprador) ? $telComprador : null,
+                        !empty($dirComprador) ? $dirComprador : null,
+                        $clienteId,
+                    ]);
+                } else {
+                    $stmtNew = $this->db->prepare(
+                        "INSERT INTO clientes (nombre, email, telefono, direccion, tipo_cliente, notas, activo, created_at, updated_at)
+                         VALUES (?, ?, ?, ?, 'minorista', 'Registrado desde Checkout Tienda Web', 1, NOW(), NOW())"
+                    );
+                    $stmtNew->execute([
+                        $nombreComprador,
+                        !empty($emailComprador) ? $emailComprador : null,
+                        !empty($telComprador) ? $telComprador : null,
+                        !empty($dirComprador) ? $dirComprador : null,
+                    ]);
+                    $clienteId = (int)$this->db->lastInsertId();
+                }
+
+                // Generar número de pedido único
+                $numeroPedido = 'WEB-' . date('ymd') . '-' . strtoupper(bin2hex(random_bytes(4)));
+
+                $stmtPed = $this->db->prepare(
+                    "INSERT INTO pedidos (numero_pedido, cliente_id, estado, subtotal, total, saldo_pendiente, notas, created_at, updated_at)
+                     VALUES (?, ?, 'presupuesto', ?, ?, ?, ?, NOW(), NOW())"
+                );
+                $notasPedido = "Pedido Tienda Online\nComprador: {$nombreComprador}\nTel: {$telComprador}\nEmail: {$emailComprador}\nEnvío: " . ($envio['tipo'] ?? 'A coordinar') . " (" . ($envio['direccion'] ?? '') . ")\n" . $notas;
+                $stmtPed->execute([$numeroPedido, $clienteId, $subtotal, $total, $total, trim($notasPedido)]);
+                $pedidoId = (int)$this->db->lastInsertId();
+
+                // Insertar items de pedido con precios verificados
+                $stmtItem = $this->db->prepare(
+                    "INSERT INTO pedido_items (pedido_id, producto_id, descripcion, cantidad, precio_unit, subtotal, notas, estado, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 'presupuesto', NOW())"
+                );
+                foreach ($validatedItems as $vIt) {
+                    $itQty = (float)$vIt['quantity'];
+                    $itPrice = (float)$vIt['unit_price'];
+                    $itSub = $itQty * $itPrice;
+                    $desc = $vIt['title'] . (!empty($vIt['color']) ? " (Color: {$vIt['color']})" : '');
+
+                    $stmtItem->execute([$pedidoId, $vIt['prod_id'], mb_substr($desc, 0, 300), $itQty, $itPrice, $itSub, $vIt['color'] ?? null]);
+                }
+
+                if ($costoEnvio > 0) {
+                    $stmtItem->execute([
+                        $pedidoId,
+                        null,
+                        'Costo de Envío: ' . ($envio['tipo'] ?? 'Correo / Andreani'),
+                        1,
+                        $costoEnvio,
+                        $costoEnvio,
+                        'Destino: ' . ($envio['direccion'] ?? ''),
+                    ]);
+                }
+                $tienda->registrar($pedidoId, 'tienda', $checkoutKey, $checkoutHash, $compra);
+                $this->db->commit();
             }
 
             // 3. Armar preferencia de Mercado Pago con precios verificados
@@ -353,10 +414,9 @@ class MercadoPagoController
 
             // URLs de retorno
             $origin = 'https://3ld.com.ar';
-            if (isset($_SERVER['HTTP_ORIGIN']) && !empty($_SERVER['HTTP_ORIGIN'])) {
-                $origin = rtrim($_SERVER['HTTP_ORIGIN'], '/');
-            } elseif (isset($_SERVER['HTTP_HOST']) && !empty($_SERVER['HTTP_HOST'])) {
-                $origin = 'https://' . $_SERVER['HTTP_HOST'];
+            $requestOrigin = $request->getHeaderLine('Origin');
+            if (in_array($requestOrigin, ['https://3ld.com.ar', 'https://www.3ld.com.ar', 'https://sistema.3ld.com.ar'], true)) {
+                $origin = $requestOrigin;
             }
 
             $cleanPhone = preg_replace('/\D/', '', $telComprador);
@@ -391,29 +451,15 @@ class MercadoPagoController
             }
 
             // 4. Llamar a la API de Mercado Pago
-            $ch = curl_init('https://api.mercadopago.com/checkout/preferences');
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($preferenceData));
-            curl_setopt($ch, CURLOPT_HTTPHEADER, [
-                'Authorization: Bearer ' . $cfg['access_token'],
-                'Content-Type: application/json',
-            ]);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 15);
-            $res = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
-
-            if (($httpCode === 200 || $httpCode === 201) && $res) {
-                $prefData = json_decode($res, true);
+            [$httpCode, $prefData] = $this->crearPreferenciaRemota($preferenceData, (string) $cfg['access_token']);
+            if (in_array($httpCode, [200, 201], true) && is_array($prefData)) {
                 $prefId = $prefData['id'] ?? '';
                 $initPoint = !empty($cfg['sandbox']) ? ($prefData['sandbox_init_point'] ?? $prefData['init_point']) : ($prefData['init_point'] ?? '');
 
-                // Guardar preference_id en el pedido
-                try {
-                    $stmtUp = $this->db->prepare("UPDATE pedidos SET mercadopago_preference_id = ? WHERE id = ?");
-                    $stmtUp->execute([$prefId, $pedidoId]);
-                } catch (\Throwable $e) {}
+                if ($prefId === '' || !str_starts_with($initPoint, 'https://')) {
+                    return Response::error('Mercado Pago todavía no devolvió un enlace de pago. Volvé a intentar.', 502);
+                }
+                $tienda->guardarPreferencia($pedidoId, $prefId, $initPoint);
 
                 // Atribución privada, separada del procesamiento y aprobación del pago.
                 if (!$request->getHeaderLine('Authorization')) {
@@ -421,30 +467,50 @@ class MercadoPagoController
                     catch (\Throwable $e) { error_log('3LD: atribución de checkout no disponible; el pago continúa.'); }
                 }
 
-                // Enviar email de confirmación y aviso al taller
-                $this->enviarEmailConfirmacion([
-                    'email'            => $emailComprador,
-                    'nombre'           => $nombreComprador,
-                    'numero_pedido'    => $numeroPedido,
-                    'total'            => $total,
-                    'envio_tipo'       => $envio['tipo'] ?? 'Retiro en taller (Salta 3169, San Bernardo)',
-                    'envio_direccion'  => $envio['direccion'] ?? '',
-                    'items'            => $validatedItems,
-                ]);
-
-                return Response::success([
-                    'preference_id' => $prefId,
-                    'init_point'    => $initPoint,
-                    'pedido_id'     => $pedidoId,
-                    'receipt_token' => ReceiptAccess::token($pedidoId, (string)$prefId),
-                    'numero_pedido' => $numeroPedido,
-                ]);
+                return $this->checkoutResponse($pedidoId, $numeroPedido, $prefId, $initPoint, null);
             }
 
-            return Response::error('Error al generar la preferencia de pago en Mercado Pago (HTTP ' . $httpCode . '): ' . substr((string)$res, 0, 200), 500);
+            error_log('3LD: Mercado Pago no creó la preferencia (HTTP ' . $httpCode . ') para pedido ' . $pedidoId);
+            return Response::error('No se pudo abrir Mercado Pago. Podés reintentar con el mismo pedido.', 502);
         } catch (Throwable $e) {
-            return Response::error('Error en el checkout de Mercado Pago: ' . $e->getMessage(), 500);
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            error_log('3LD: no se pudo preparar el checkout de Mercado Pago.');
+            return Response::error('No se pudo preparar el pago. Volvé a intentar.', 500);
+        } finally {
+            if ($lockName !== null) {
+                $release = $this->db->prepare('SELECT RELEASE_LOCK(?)');
+                $release->execute([$lockName]);
+            }
         }
+    }
+
+    protected function crearPreferenciaRemota(array $preference, string $accessToken): array
+    {
+        $ch = curl_init('https://api.mercadopago.com/checkout/preferences');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => json_encode($preference, JSON_THROW_ON_ERROR),
+            CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $accessToken, 'Content-Type: application/json'],
+            CURLOPT_TIMEOUT => 15,
+        ]);
+        $result = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        return [$code, is_string($result) ? json_decode($result, true) : null];
+    }
+
+    private function checkoutResponse(int $id, string $numero, string $preference, string $url, ?string $status): ResponseInterface
+    {
+        $hasPayment = in_array($status, ['approved', 'pending', 'in_process', 'authorized', 'refunded', 'charged_back', 'in_mediation'], true);
+        return Response::success([
+            'preference_id' => $preference,
+            'init_point' => $hasPayment ? null : $url,
+            'estado_pago' => $status,
+            'pedido_id' => $id,
+            'receipt_token' => ReceiptAccess::token($id, $preference),
+            'numero_pedido' => $numero,
+        ])->withHeader('Cache-Control', 'private, no-store');
     }
 
     /**
@@ -459,12 +525,14 @@ class MercadoPagoController
                 return Response::error('Número de pedido requerido', 400);
             }
 
+            PedidosTienda::ensureSchema($this->db);
             $stmt = $this->db->prepare(
                 "SELECT p.id, p.numero_pedido, p.estado, p.subtotal, p.total, p.saldo_pendiente,
                         p.notas, p.created_at, p.mercadopago_status, p.mercadopago_preference_id,
-                        c.nombre AS cliente_nombre, c.telefono AS cliente_telefono, c.email AS cliente_email, c.direccion AS cliente_direccion
+                        o.compra, c.nombre AS cliente_nombre, c.telefono AS cliente_telefono, c.email AS cliente_email, c.direccion AS cliente_direccion
                  FROM pedidos p
                  LEFT JOIN clientes c ON c.id = p.cliente_id
+                 LEFT JOIN pedido_origen o ON o.pedido_id = p.id
                  WHERE p.numero_pedido = ? OR p.id = ?
                  LIMIT 1"
             );
@@ -477,7 +545,8 @@ class MercadoPagoController
             )) {
                 return Response::error('Comprobante no disponible. Volvé desde el checkout original o consultá al taller.', 404);
             }
-            unset($pedido['mercadopago_preference_id']);
+            $compra = PedidosTienda::ficha($pedido);
+            unset($pedido['mercadopago_preference_id'], $pedido['compra']);
 
             // Items
             $stmtItems = $this->db->prepare(
@@ -504,10 +573,9 @@ class MercadoPagoController
                 }
             }
 
-            if (empty($entregaDireccion) && !empty($pedido['notas'])) {
-                if (preg_match('/Envío:\s*([^\n\r]+)/i', $pedido['notas'], $m)) {
-                    $entregaTipo = trim($m[1]);
-                }
+            if (!empty($compra['entrega'])) $entregaTipo = $compra['entrega'];
+            if (!empty($compra['direccion'])) {
+                $entregaDireccion = $compra['direccion'] . (!empty($compra['cp']) ? ' · CP ' . $compra['cp'] : '');
             }
 
             $pedido['numero'] = $pedido['numero_pedido'];
@@ -517,10 +585,10 @@ class MercadoPagoController
             $pedido['entrega_direccion'] = $entregaDireccion;
             $pedido['items'] = $itemsFiltered;
             $pedido['cliente'] = [
-                'nombre'    => $pedido['cliente_nombre'] ?: 'Consumidor Final',
-                'email'     => $pedido['cliente_email'] ?: '',
-                'telefono'  => $pedido['cliente_telefono'] ?: '',
-                'direccion' => $pedido['cliente_direccion'] ?: '',
+                'nombre'    => $compra['nombre'] ?? ($pedido['cliente_nombre'] ?: 'Consumidor Final'),
+                'email'     => $compra['email'] ?? ($pedido['cliente_email'] ?: ''),
+                'telefono'  => $compra['telefono'] ?? ($pedido['cliente_telefono'] ?: ''),
+                'direccion' => $compra['direccion'] ?? ($pedido['cliente_direccion'] ?: ''),
             ];
 
             return Response::success($pedido)->withHeader('Cache-Control', 'private, no-store');
@@ -529,248 +597,89 @@ class MercadoPagoController
         }
     }
 
-    /**
-     * Enviar email de confirmación al cliente y copia al taller
-     */
-    private function enviarEmailConfirmacion(array $pedidoInfo): void
-    {
-        try {
-            $to = $pedidoInfo['email'] ?? '';
-            $numero = $pedidoInfo['numero_pedido'] ?? '';
-            $total = number_format((float)($pedidoInfo['total'] ?? 0), 2, ',', '.');
-            $envioTipo = $pedidoInfo['envio_tipo'] ?? 'Retiro en taller (Salta 3169, San Bernardo)';
-            $envioDir = $pedidoInfo['envio_direccion'] ?? '';
-
-            $itemsHtml = '';
-            foreach ($pedidoInfo['items'] as $it) {
-                $desc = htmlspecialchars($it['title'] ?? 'Producto') . (!empty($it['color']) ? ' (' . htmlspecialchars($it['color']) . ')' : '');
-                $qty = (int)($it['quantity'] ?? $it['qty'] ?? 1);
-                $pr = number_format((float)($it['unit_price'] ?? $it['price'] ?? 0), 2, ',', '.');
-                $sub = number_format($qty * (float)($it['unit_price'] ?? $it['price'] ?? 0), 2, ',', '.');
-                $itemsHtml .= "<tr><td style='padding:8px; border-bottom:1px solid #eee;'>{$desc}</td><td style='padding:8px; border-bottom:1px solid #eee; text-align:center;'>x{$qty}</td><td style='padding:8px; border-bottom:1px solid #eee; text-align:right;'>\${$sub}</td></tr>";
-            }
-
-            $subject = "Confirmación de Pedido {$numero} - 3LD Impresión 3D";
-            $message = "
-            <html>
-            <body style='font-family: Arial, sans-serif; color:#333; line-height:1.6; max-width:600px; margin:0 auto; padding:20px;'>
-                <div style='text-align:center; padding-bottom:20px; border-bottom:2px solid #6B66C8;'>
-                    <h1 style='color:#6B66C8; margin:0;'>3LD Impresión 3D</h1>
-                    <p style='color:#666; margin:5px 0 0 0;'>¡Gracias por tu compra!</p>
-                </div>
-                <div style='padding:20px 0;'>
-                    <p>Hola <strong>" . htmlspecialchars($pedidoInfo['nombre'] ?? 'Cliente') . "</strong>,</p>
-                    <p>Recibimos tu pedido <strong>{$numero}</strong> correctamente. A continuación los detalles:</p>
-                    <table style='width:100%; border-collapse:collapse; margin:20px 0;'>
-                        <thead>
-                            <tr style='background:#f8f8fc; color:#6B66C8;'>
-                                <th style='padding:8px; text-align:left;'>Producto</th>
-                                <th style='padding:8px; text-align:center;'>Cant.</th>
-                                <th style='padding:8px; text-align:right;'>Subtotal</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {$itemsHtml}
-                        </tbody>
-                    </table>
-                    <div style='background:#f9f9fb; padding:15px; border-radius:10px; margin-bottom:20px;'>
-                        <p style='margin:5px 0;'><strong>Método de entrega:</strong> " . htmlspecialchars($envioTipo) . "</p>
-                        " . (!empty($envioDir) ? "<p style='margin:5px 0;'><strong>Dirección:</strong> " . htmlspecialchars($envioDir) . "</p>" : "") . "
-                        <p style='margin:10px 0 0 0; font-size:16px;'><strong>Total:</strong> <span style='color:#059669; font-weight:bold;'>\${$total}</span></p>
-                    </div>
-                    <div style='background:#eef2ff; border-left:4px solid #6B66C8; padding:12px; margin-bottom:20px;'>
-                        <p style='margin:0; font-size:13px;'>📍 <strong>Retiro en taller:</strong> Salta 3169, San Bernardo del Tuyú. Te avisaremos en cuanto tu pedido esté terminado.</p>
-                        <p style='margin:5px 0 0 0; font-size:13px;'>💬 ¿Dudas o consultas? Escribinos a nuestro WhatsApp: <a href='https://wa.me/5492257512597'>+54 9 2257 51-2597</a></p>
-                    </div>
-                </div>
-                <div style='text-align:center; font-size:12px; color:#999; border-top:1px solid #eee; padding-top:15px;'>
-                    3LD Impresión 3D • San Bernardo del Tuyú • www.3ld.com.ar
-                </div>
-            </body>
-            </html>
-            ";
-
-            $adminEmail = '3lddidacticos@gmail.com';
-            $headers = [
-                'MIME-Version: 1.0',
-                'Content-type: text/html; charset=UTF-8',
-                'From: 3LD Impresión 3D <' . $adminEmail . '>',
-                'Reply-To: ' . $adminEmail,
-            ];
-
-            // Enviar copia al comprador si ingresó un email válido
-            if (filter_var($to, FILTER_VALIDATE_EMAIL)) {
-                @mail($to, $subject, $message, implode("\r\n", $headers));
-            }
-
-            // Enviar siempre notificación y copia al taller (3lddidacticos@gmail.com)
-            @mail($adminEmail, "[Nuevo Pedido] {$subject}", $message, implode("\r\n", $headers));
-        } catch (\Throwable $e) {}
-    }
-
-    /**
-     * POST / GET /api/v1/mercadopago/webhook
-     * Webhook / IPN de Mercado Pago para procesar pagos aprobados en tiempo real
-     */
+    /** Consulta a Mercado Pago antes de acreditar la operación. */
     public function webhook(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
         try {
             $params = $request->getQueryParams();
             $body = (array) $request->getParsedBody();
-
-            $type = $params['type'] ?? $params['topic'] ?? $body['type'] ?? $body['action'] ?? '';
+            $type = (string) ($params['type'] ?? $params['topic'] ?? $body['type'] ?? $body['action'] ?? '');
+            if ($type !== '' && $type !== 'payment' && !str_starts_with($type, 'payment.')) {
+                return Response::success(['status' => 'ignored']);
+            }
             $paymentId = $params['data_id'] ?? $params['data']['id'] ?? $params['id'] ?? $body['data']['id'] ?? $body['id'] ?? null;
-
-            if (empty($paymentId) && !empty($body['resource'])) {
-                // Formato /v1/payments/123456
-                $parts = explode('/', (string)$body['resource']);
-                $paymentId = end($parts);
+            if (!$paymentId && preg_match('~/payments/([0-9]+)$~', (string) ($body['resource'] ?? ''), $match)) {
+                $paymentId = $match[1];
             }
-
-            if (!empty($paymentId) && is_numeric($paymentId)) {
-                $cfg = $this->getStoredConfig();
-                if (!empty($cfg['access_token'])) {
-                    $ch = curl_init("https://api.mercadopago.com/v1/payments/{$paymentId}");
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-                        'Authorization: Bearer ' . $cfg['access_token'],
-                        'Content-Type: application/json',
-                    ]);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    $res = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    curl_close($ch);
-
-                    if ($httpCode === 200 && $res) {
-                        $paymentData = json_decode($res, true);
-                        $status = $paymentData['status'] ?? '';
-                        $pedidoId = (int)($paymentData['external_reference'] ?? 0);
-
-                        if ($pedidoId > 0) {
-                            $stmtOrder = $this->db->prepare('SELECT id, total, mercadopago_status, mercadopago_payment_id FROM pedidos WHERE id = ?');
-                            $stmtOrder->execute([$pedidoId]);
-                            $verifiedOrder = $stmtOrder->fetch(PDO::FETCH_ASSOC);
-                            if (!$verifiedOrder || ($status === 'approved' && !PaymentVerification::matchesApprovedOrder($paymentData, $verifiedOrder))) {
-                                error_log('[MercadoPago] Pago no coincide con el pedido ' . $pedidoId);
-                                $response->getBody()->write(json_encode(['status' => 'ignored']));
-                                return $response->withStatus(200)->withHeader('Content-Type', 'application/json');
-                            }
-                            // Reenvios del proveedor no deben volver a acreditar ni enviar correos.
-                            if (($verifiedOrder['mercadopago_status'] ?? '') === 'approved'
-                                && (string)($verifiedOrder['mercadopago_payment_id'] ?? '') === (string)$paymentId) {
-                                $response->getBody()->write(json_encode(['status' => 'ok']));
-                                return $response->withStatus(200)->withHeader('Content-Type', 'application/json');
-                            }
-                            $nuevoEstado = ($status === 'approved') ? 'cobrado' : (($status === 'in_process') ? 'en_produccion' : null);
-
-                            if ($nuevoEstado !== null) {
-                                $stmtUp = $this->db->prepare(
-                                    "UPDATE pedidos
-                                     SET estado = ?,
-                                         mercadopago_payment_id = ?,
-                                         mercadopago_status = ?,
-                                         saldo_pendiente = IF(? = 'cobrado', 0.00, saldo_pendiente),
-                                         updated_at = NOW()
-                                     WHERE id = ?"
-                                );
-                                $stmtUp->execute([$nuevoEstado, $paymentId, $status, $nuevoEstado, $pedidoId]);
-
-                                // Procesar deducción de stock automática si el pago fue aprobado
-                                if ($nuevoEstado === 'cobrado') {
-                                    try {
-                                        $stmtItems = $this->db->prepare("SELECT id FROM pedido_items WHERE pedido_id = ?");
-                                        $stmtItems->execute([$pedidoId]);
-                                        $pItems = $stmtItems->fetchAll(PDO::FETCH_COLUMN);
-                                        $pedRepo = new \App\Repositories\PedidoRepository($this->db);
-                                        foreach ($pItems as $pItemId) {
-                                            $pedRepo->procesarStockItem((int)$pItemId, 'cobrado');
-                                        }
-                                    } catch (\Throwable $e) {}
-                                }
-
-                                // Registrar en historial de pedido si la tabla existe
-                                try {
-                                    $stmtH = $this->db->prepare(
-                                        "INSERT INTO pedido_historial (pedido_id, estado_anterior, estado_nuevo, nota, created_at)
-                                         VALUES (?, 'presupuesto', ?, ?, NOW())"
-                                    );
-                                    $stmtH->execute([$pedidoId, $nuevoEstado, "Pago confirmado automáticamente por Mercado Pago (ID {$paymentId})"]);
-                                } catch (\Throwable $e) {}
-
-                                // Enviar email de confirmación y evento server-side CAPI al confirmar pago
-                                if ($status === 'approved') {
-                                    try {
-                                        $stmtPedData = $this->db->prepare(
-                                            "SELECT p.numero_pedido, p.total, c.email, c.nombre, c.telefono
-                                             FROM pedidos p
-                                             LEFT JOIN clientes c ON c.id = p.cliente_id
-                                             WHERE p.id = ?"
-                                        );
-                                        $stmtPedData->execute([$pedidoId]);
-                                        $pData = $stmtPedData->fetch(PDO::FETCH_ASSOC);
-
-                                        if ($pData && !empty($pData['email'])) {
-                                            $this->enviarEmailConfirmacion([
-                                                'email'            => $pData['email'],
-                                                'nombre'           => $pData['nombre'] ?? 'Cliente',
-                                                'numero_pedido'    => $pData['numero_pedido'],
-                                                'total'            => (float)$pData['total'],
-                                                'estado_pago'      => 'Acreditado',
-                                                'items'            => [],
-                                            ]);
-                                        }
-
-                                        // Meta Conversions API (CAPI) Server-Side Tracking
-                                        if ($pData && $this->metaCapiService && $this->metaCapiService->isConfigured()) {
-                                            try {
-                                                $stmtItems = $this->db->prepare(
-                                                    "SELECT pi.producto_id, pi.descripcion, pi.cantidad, pi.precio_unit, pi.subtotal
-                                                     FROM pedido_items pi
-                                                     WHERE pi.pedido_id = ?"
-                                                );
-                                                $stmtItems->execute([$pedidoId]);
-                                                $rawItems = $stmtItems->fetchAll(PDO::FETCH_ASSOC) ?: [];
-
-                                                // Filtrar ítem de costo de envío si existe
-                                                $prodsOnly = array_filter($rawItems, function($it) {
-                                                    return !str_starts_with($it['descripcion'] ?? '', 'Costo de Envío:');
-                                                });
-
-                                                // La IP y el User-Agent de este request son del proveedor, no del comprador.
-                                                $clientIp = null;
-                                                $userAgent = null;
-
-                                                $this->metaCapiService->sendPurchaseEvent(
-                                                    [
-                                                        'id'            => $pedidoId,
-                                                        'mercadopago_status' => $status,
-                                                        'numero_pedido' => $pData['numero_pedido'],
-                                                        'total'         => (float)$pData['total'],
-                                                    ],
-                                                    array_values($prodsOnly),
-                                                    [
-                                                        'email'    => $pData['email'] ?? null,
-                                                        'telefono' => $pData['telefono'] ?? null,
-                                                        'nombre'   => $pData['nombre'] ?? null,
-                                                    ],
-                                                    $clientIp,
-                                                    $userAgent
-                                                );
-                                            } catch (\Throwable $e) {}
-                                        }
-                                    } catch (\Throwable $e) {}
-                                }
-                            }
-                        }
-                    }
-                }
+            if ((!is_int($paymentId) && !is_string($paymentId)) || !ctype_digit((string) $paymentId)) {
+                return Response::success(['status' => 'ignored']);
             }
+            $cfg = $this->getStoredConfig();
+            if (empty($cfg['access_token'])) return Response::error('Mercado Pago no está disponible.', 503);
 
-            $response->getBody()->write(json_encode(['status' => 'ok']));
-            return $response->withStatus(200)->withHeader('Content-Type', 'application/json');
+            $ch = curl_init("https://api.mercadopago.com/v1/payments/{$paymentId}");
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $cfg['access_token'], 'Accept: application/json'],
+                CURLOPT_TIMEOUT => 10,
+            ]);
+            $result = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if ($httpCode === 404) return Response::success(['status' => 'ignored']);
+            if ($httpCode !== 200 || !$result) return Response::error('No se pudo consultar el pago.', 503);
+            $pago = json_decode($result, true, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($pago) || (string) ($pago['id'] ?? '') !== (string) $paymentId) {
+                return Response::error('La respuesta del pago no coincide.', 503);
+            }
+            PedidosTienda::ensureSchema($this->db);
+            $pedido = (new PedidosTienda($this->db))->aplicarPago($pago);
+            if ($pedido) $this->notificarAcreditacion($pedido);
+            return Response::success(['status' => 'ok']);
         } catch (Throwable $e) {
-            $response->getBody()->write(json_encode(['status' => 'error', 'message' => $e->getMessage()]));
-            return $response->withStatus(200)->withHeader('Content-Type', 'application/json');
+            error_log('3LD: no se pudo registrar una actualización de Mercado Pago.');
+            return Response::error('No se pudo registrar la actualización de pago.', 503);
+        }
+    }
+
+    private function notificarAcreditacion(array $pedido): void
+    {
+        $id = (int) $pedido['id'];
+        try {
+            (new AvisosPedidosTienda($this->db, $this->config))->enviar($id);
+        } catch (Throwable $e) {
+            error_log('3LD: quedó en cola el aviso para el pedido ' . $id);
+        }
+
+        $compra = PedidosTienda::ficha($pedido);
+        $email = $compra['email'] ?? $pedido['cliente_email'] ?? '';
+        $nombre = $compra['nombre'] ?? $pedido['cliente_nombre'] ?? 'Cliente';
+        $numero = $pedido['numero_pedido'];
+        $total = number_format((float) $pedido['total'], 2, ',', '.');
+        if ($email !== '') {
+            try {
+                AvisosPedidosTienda::enviarCorreo($email, "Pago acreditado - Pedido {$numero} - 3LD",
+                    "Hola {$nombre}, Mercado Pago acreditó tu pago de \${$total} para el pedido {$numero}.\n"
+                    . "Conservá este número para consultar por tu compra.\n", $this->config);
+            } catch (Throwable $e) {
+                error_log('3LD: no se pudo enviar el comprobante por correo para el pedido ' . $id);
+            }
+        }
+
+        if (!$this->metaCapiService || !$this->metaCapiService->isConfigured()) return;
+        try {
+            $stmt = $this->db->prepare("SELECT producto_id, descripcion, cantidad, precio_unit, subtotal
+                FROM pedido_items WHERE pedido_id = ? AND estado <> 'anulado' AND descripcion NOT LIKE 'Costo de Envío:%'");
+            $stmt->execute([$id]);
+            $this->metaCapiService->sendPurchaseEvent(
+                ['id' => $id, 'mercadopago_status' => 'approved', 'numero_pedido' => $numero, 'total' => (float) $pedido['total']],
+                $stmt->fetchAll(PDO::FETCH_ASSOC),
+                ['email' => $email, 'telefono' => $compra['telefono'] ?? $pedido['cliente_telefono'], 'nombre' => $nombre],
+                null,
+                null
+            );
+        } catch (Throwable $e) {
+            error_log('3LD: no se pudo enviar la medición del pedido ' . $id);
         }
     }
 }

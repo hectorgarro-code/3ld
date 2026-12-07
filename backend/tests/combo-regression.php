@@ -25,7 +25,7 @@ $db->sqliteCreateFunction('NOW', fn() => '2026-11-19', 0);
 $db->exec('CREATE TABLE productos(id INTEGER, nombre TEXT, stock_actual REAL, piezas TEXT, tipo TEXT, updated_at TEXT,
     activo INTEGER DEFAULT 1, es_tienda INTEGER DEFAULT 1, es_vendible INTEGER DEFAULT 1,
     precio_venta REAL DEFAULT 10000, precio_oferta REAL DEFAULT 8000, imagen_url TEXT);
-    CREATE TABLE pedido_items(id INTEGER, producto_id INTEGER, cantidad REAL, stock_descontado INTEGER);
+    CREATE TABLE pedido_items(id INTEGER, pedido_id INTEGER, producto_id INTEGER, cantidad REAL, stock_descontado INTEGER);
     CREATE TABLE movimientos_stock(producto_id INTEGER, cantidad REAL, tipo_movimiento TEXT, notas TEXT);
     CREATE TABLE producto_recetas(producto_id INTEGER, insumo_id INTEGER, cantidad REAL);');
 $insert = $db->prepare('INSERT INTO productos(id,nombre,stock_actual,piezas,tipo,imagen_url) VALUES(?,?,?,?,?,?)');
@@ -50,7 +50,7 @@ try {
 
 $repo = new App\Repositories\PedidoRepository($db);
 $stock = fn() => implode(',', $db->query('SELECT stock_actual FROM productos ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
-$db->exec('INSERT INTO pedido_items VALUES(1,3,2,0)');
+$db->exec('INSERT INTO pedido_items(id, producto_id, cantidad, stock_descontado) VALUES(1,3,2,0)');
 $repo->procesarStockItem(1,'cobrado');
 verifyCombo($stock() === '4,5,0', 'Dos combos descuentan 4 y 2 unidades, sin stock propio del combo');
 $repo->procesarStockItem(1,'cobrado');

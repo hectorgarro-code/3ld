@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useCartStore, type CartItem } from '@/store/cartStore';
+import { finishCheckout, getCheckoutKey } from '@/lib/checkout-attempt'
 import api from '@/lib/api';
 import { optimizeImagesForPrint } from '@/lib/imageOptimization';
 import { CustomerShareModal } from '@/components/tienda/CustomerShareModal';
@@ -528,6 +529,7 @@ export default function TiendaPage() {
   // Mercado Pago States & Comprobante
   const [isMpEnabled, setIsMpEnabled] = useState(false);
   const [isProcessingMp, setIsProcessingMp] = useState(false);
+  const checkoutInProgress = useRef(false);
   const [isBuyerModalOpen, setIsBuyerModalOpen] = useState(false);
   const [buyerInfo, setBuyerInfo] = useState({
     nombre: '',
@@ -561,6 +563,12 @@ export default function TiendaPage() {
         setReceiptOrder(res.data.data);
         if (res.data.data.mercadopago_status === 'approved') {
           setPaymentSuccessModal(res.data.data.numero || res.data.data.numero_pedido);
+          try {
+            const orderNumber = res.data.data.numero || res.data.data.numero_pedido;
+            const attemptKey = '3ld_checkout_pedido_' + orderNumber;
+            finishCheckout(sessionStorage.getItem(attemptKey) || undefined);
+            sessionStorage.removeItem(attemptKey);
+          } catch { /* El comprobante sigue disponible sin guardar el intento. */ }
           clearCart();
           if (new URLSearchParams(window.location.search).has('mp_status')) {
             window.history.replaceState({}, '', window.location.pathname);
@@ -655,7 +663,7 @@ export default function TiendaPage() {
 
   const handleMercadoPagoCheckout = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (cart.length === 0) return;
+    if (cart.length === 0 || checkoutInProgress.current) return;
     if (deliveryMethod === 'shipping' && (!shippingQuote || (shippingQuote.expiresAt && shippingQuote.expiresAt <= Date.now() / 1000))) {
       setIsBuyerModalOpen(false);
       setIsCartOpen(true);
@@ -674,6 +682,7 @@ export default function TiendaPage() {
       return;
     }
 
+    checkoutInProgress.current = true;
     setIsProcessingMp(true);
     try {
       const verifiedShipping = deliveryMethod === 'pickup'
@@ -691,39 +700,56 @@ export default function TiendaPage() {
         showToast('Actualizamos los precios y el envío. Revisá el total y volvé a confirmar el pago.', 'info');
         return;
       }
-      const res = await api.post('/tienda/mercadopago/crear-preferencia', {
+      const draft = {
         items: checkoutItems,
         envio: verifiedShipping,
         expected_total: quote.total,
-        analytics: getCheckoutAnalyticsIdentity(),
-        comprador: buyerInfo,
+        comprador: {
+          nombre: buyerInfo.nombre.trim(), telefono: buyerInfo.telefono.trim(),
+          email: buyerInfo.email.trim(), direccion: buyerInfo.direccion.trim(),
+        },
         notas: [personalizationNotes, buyerInfo.notas.trim()].filter(Boolean).join('\n'),
-      });
+      };
+      const attemptKey = await getCheckoutKey(draft);
+      const res = await api.post('/tienda/mercadopago/crear-preferencia', {
+        ...draft, analytics: getCheckoutAnalyticsIdentity(),
+      }, { headers: { 'X-Checkout-Key': attemptKey } });
 
-      if (res.data?.success && res.data?.data?.init_point) {
+      const payment = res.data?.data;
+      if (res.data?.success && payment?.numero_pedido) {
         try {
-          sessionStorage.setItem(`3ld_receipt_${res.data.data.numero_pedido}`, res.data.data.receipt_token || '');
-          sessionStorage.setItem(`3ld_receipt_${res.data.data.pedido_id}`, res.data.data.receipt_token || '');
+          sessionStorage.setItem('3ld_checkout_pedido_' + payment.numero_pedido, attemptKey);
+          sessionStorage.setItem(`3ld_receipt_${payment.numero_pedido}`, payment.receipt_token || '');
+          sessionStorage.setItem(`3ld_receipt_${payment.pedido_id}`, payment.receipt_token || '');
         } catch { /* El pago sigue disponible aunque el navegador no pueda guardar el comprobante. */ }
+        if (!payment.init_point) {
+          if (['approved', 'pending', 'in_process', 'authorized'].includes(payment.estado_pago)) {
+            await handleOpenReceipt(payment.numero_pedido);
+          } else {
+            showToast('Este pago requiere revisión. Consultanos con el número de pedido ' + payment.numero_pedido + '.', 'info');
+          }
+          return;
+        }
         ecommerceTracking.beginCheckout(cart, cartSubtotal);
         metaPixel.initiateCheckout(
           cart,
           cartSubtotal + (deliveryMethod === 'shipping' ? (shippingQuote?.price || 0) : 0)
         );
-        window.location.href = res.data.data.init_point;
+        window.location.href = payment.init_point;
       } else {
         trackEvent({ tipo: 'pago_error', metadata: { etapa: 'preferencia' } });
         showToast(res.data?.message || 'Error al iniciar pago en Mercado Pago', 'error');
       }
     } catch (err: any) {
       trackEvent({ tipo: 'pago_error', metadata: { etapa: 'checkout' } });
-      if (err?.response?.status === 409) {
+      if (err?.response?.status === 409 && err?.response?.data?.message?.includes('El precio cambió')) {
         setPostalQuote(null);
         setIsBuyerModalOpen(false);
         setIsCartOpen(true);
       }
-      showToast(err?.response?.data?.error || err?.response?.data?.message || 'Error al conectar con Mercado Pago', 'error');
+      showToast(err?.response?.data?.message || 'Error al conectar con Mercado Pago', 'error');
     } finally {
+      checkoutInProgress.current = false;
       setIsProcessingMp(false);
     }
   };

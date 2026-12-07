@@ -4,7 +4,7 @@ import { usePedidos, usePedidoItems } from '@/hooks/usePedidos'
 import { useClientes } from '@/hooks/useClientes'
 import { useFilterStore } from '@/store/filterStore'
 import { cn } from '@/lib/utils'
-import { Search, Plus, Package, Layers, Printer, Users } from 'lucide-react'
+import { Search, Package, Layers, Printer, Users } from 'lucide-react'
 import type { PedidoEstado } from '@/types'
 import { ProductoTableView } from '@/components/ventas/ProductoTableView'
 import { PedidoCard } from '@/components/ventas/PedidoCard'
@@ -22,6 +22,7 @@ const ESTADOS: { value: PedidoEstado; label: string; color: string }[] = [
 
 export default function VentasPage() {
   const [vista, setVista] = useState<'producto' | 'pedido'>('producto')
+  const [origen, setOrigen] = useState<'no_tienda' | 'local' | 'sin_confirmar'>('no_tienda')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
 
@@ -36,6 +37,7 @@ export default function VentasPage() {
   const { data: clientesData } = useClientes()
 
   const pedidosQuery = usePedidos({
+    origen,
     estados: ventasEstados,
     cliente_ids: ventasClientes,
     search: debouncedSearch || undefined,
@@ -43,6 +45,7 @@ export default function VentasPage() {
   })
 
   const itemsQuery = usePedidoItems({
+    origen,
     estados: ventasEstados,
     cliente_ids: ventasClientes,
     search: debouncedSearch || undefined,
@@ -129,6 +132,10 @@ export default function VentasPage() {
           Nuevo envío manual
         </Link>
 
+        <Link to="/pedidos/tienda" className="rounded-lg border border-primary/40 bg-white px-4 py-2 text-sm font-bold text-primary">
+          Pedidos tienda
+        </Link>
+
         {/* Print Button */}
         <button
           onClick={() => window.print()}
@@ -153,6 +160,13 @@ export default function VentasPage() {
 
       {/* Filtros Multi-Selección */}
       <div className="flex flex-wrap gap-3 pb-1 print-hidden items-center relative z-10">
+        <select aria-label="Origen de las ventas" value={origen}
+          onChange={(event) => setOrigen(event.target.value as typeof origen)}
+          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700">
+          <option value="no_tienda">Local e histórico</option>
+          <option value="local">POS y manual</option>
+          <option value="sin_confirmar">Sin origen confirmado</option>
+        </select>
         <MultiSelectFilter
           label="Estado"
           options={ESTADOS}

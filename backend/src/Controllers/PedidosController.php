@@ -7,6 +7,8 @@ namespace App\Controllers;
 use App\Database;
 use App\Helpers\Response;
 use App\Repositories\PedidoRepository;
+use App\Services\PedidosTienda;
+use App\Services\AvisosPedidosTienda;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Throwable;
@@ -14,11 +16,14 @@ use Throwable;
 class PedidosController
 {
     private PedidoRepository $repository;
+    private \PDO $db;
+    private array $config;
 
     public function __construct(array $config)
     {
-        $db = (new Database($config))->getConnection();
-        $this->repository = new PedidoRepository($db);
+        $this->config = $config;
+        $this->db = (new Database($config))->getConnection();
+        $this->repository = new PedidoRepository($this->db);
     }
 
     public function index(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
@@ -34,6 +39,30 @@ class PedidosController
             return Response::paginated($result['data'], $result['total'], $page, $perPage);
         } catch (Throwable $e) {
             return Response::error('Error al obtener pedidos: ' . $e->getMessage(), 500);
+        }
+    }
+
+    public function avisosTienda(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        try {
+            PedidosTienda::ensureSchema($this->db);
+            (new AvisosPedidosTienda($this->db, $this->config))->reintentarAlTerminarSolicitud();
+            return Response::success((new PedidosTienda($this->db))->pendientes())->withHeader('Cache-Control', 'private, no-store');
+        } catch (Throwable $e) {
+            return Response::error('No pudimos cargar los avisos de la tienda.', 500);
+        }
+    }
+
+    public function marcarAtendido(ServerRequestInterface $request, ResponseInterface $response, array $args): ResponseInterface
+    {
+        try {
+            PedidosTienda::ensureSchema($this->db);
+            $user = $request->getAttribute('user');
+            $usuario = isset($user['id']) ? (int) $user['id'] : null;
+            $atendido = (new PedidosTienda($this->db))->marcarAtendido((int) $args['id'], $usuario);
+            return $atendido ? Response::success(['atendido' => true]) : Response::error('El pedido no está pendiente de atención.', 409);
+        } catch (Throwable $e) {
+            return Response::error('No pudimos marcar el pedido como atendido.', 500);
         }
     }
 

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PedidoTiendaFicha } from '@/components/ventas/PedidoTiendaFicha'
 import { ShipmentPanel } from '@/components/shipping/ShipmentPanel'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePedido, useCambiarEstadoPedido, useAnularPedido, useDeletePedidoItem } from '@/hooks/usePedidos'
@@ -142,7 +143,8 @@ export default function PedidoDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => navigate(-1)}
+            onClick={() => navigate(pedido.origen === 'tienda' ? '/pedidos/tienda' : '/pedidos')}
+            aria-label="Volver a los pedidos"
             className="flex h-9 w-9 items-center justify-center rounded-xl bg-white card-shadow text-slate-500 hover:text-slate-800"
           >
             <ChevronLeft className="h-5 w-5" />
@@ -150,7 +152,7 @@ export default function PedidoDetailPage() {
           <div>
             <p className="text-xs font-bold text-slate-400">{pedido.numero_pedido}</p>
             <h2 className="text-lg font-black text-slate-800">
-              {pedido.cliente_nombre ?? pedido.cliente?.nombre ?? 'Cliente'}
+              {pedido.compra_tienda?.nombre || pedido.cliente_nombre || pedido.cliente?.nombre || 'Cliente'}
             </h2>
           </div>
         </div>
@@ -206,6 +208,8 @@ export default function PedidoDetailPage() {
         </div>
       )}
 
+      {pedido.origen === 'tienda' && <PedidoTiendaFicha pedido={pedido} />}
+
       {/* Totals card */}
       <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4">
         <div className="grid grid-cols-3 gap-4 text-center">
@@ -234,7 +238,7 @@ export default function PedidoDetailPage() {
             📅 Entrega estimada: {formatDate(pedido.fecha_entrega_estimada)}
           </p>
         )}
-        {pedido.notas && (
+        {pedido.notas && (!pedido.compra_tienda || !pedido.notas.startsWith('Pedido Tienda Online')) && (
           <p className="mt-2 text-center text-xs italic text-slate-500 bg-slate-50 rounded-lg p-2">
             Nota general: {pedido.notas}
           </p>

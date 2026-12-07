@@ -4,6 +4,8 @@ import type { Pedido, PedidoEstado, PaginatedResponse, ApiResponse, PedidoItem, 
 
 interface PedidosParams {
   q?: string
+  origen?: 'tienda' | 'local' | 'no_tienda' | 'sin_confirmar'
+  bandeja?: 'sin_atender' | 'pagados' | 'pendientes'
   estados?: PedidoEstado[]
   cliente_ids?: number[]
   page?: number
@@ -25,6 +27,7 @@ export function usePedidos(params?: PedidosParams & { search?: string; enabled?:
       })
       return data
     },
+    refetchInterval: params?.origen === 'tienda' ? 30000 : false,
     enabled,
   })
 }
