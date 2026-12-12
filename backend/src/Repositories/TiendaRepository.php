@@ -78,7 +78,7 @@ class TiendaRepository
         }
 
         try {
-            $sql = "SELECT p.id, p.nombre AS title, p.subcategoria, p.descripcion, p.tipo,
+            $sql = "SELECT p.id, p.nombre AS title, p.subcategoria, p.subcategoria AS subcategory, p.descripcion, p.tipo,
                            CASE WHEN p.precio_oferta > 0 AND p.precio_oferta < p.precio_venta THEN p.precio_oferta ELSE p.precio_venta END AS price,
                            CASE WHEN p.precio_oferta > 0 AND p.precio_oferta < p.precio_venta THEN p.precio_venta ELSE NULL END AS oldPrice,
                            p.precios_cantidad, p.figuras_por_kit,
@@ -441,19 +441,41 @@ class TiendaRepository
     public function getCategoriasPublicas(): array
     {
         try {
-            $sql = "SELECT c.id, c.nombre AS name, COALESCE(c.icono, '✨') AS icon, c.imagen_url AS image, c.es_destacada, c.parent_id,
-                           (SELECT COUNT(*) FROM productos p WHERE (p.categoria_id = c.id OR p.categoria_secundaria_id = c.id) AND p.activo = 1 AND p.es_tienda = 1 AND p.es_vendible = 1) AS productos_count
-                    FROM categorias_producto c
-                    ORDER BY c.parent_id IS NOT NULL ASC, c.es_destacada DESC, c.nombre ASC";
-            $stmt = $this->db->prepare($sql);
-            $stmt->execute();
-            $allCats = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-            $subcategoriesByParent = [];
+            $allCats = $this->db->query("SELECT id, nombre AS name, icono AS icon, imagen_url AS image, es_destacada, parent_id
+                                       FROM categorias_producto
+                                       ORDER BY es_destacada DESC, nombre ASC")->fetchAll(PDO::FETCH_ASSOC);
+            $categoriesById = array_column($allCats, null, 'id');
+            $childrenByParent = [];
             foreach ($allCats as $cat) {
                 if (!empty($cat['parent_id'])) {
-                    $pid = (int)$cat['parent_id'];
-                    $subcategoriesByParent[$pid][] = $cat['name'];
+                    $childrenByParent[$cat['parent_id']][] = $cat;
+                }
+            }
+
+            $productsByCategory = [];
+            $categoryIdsByAncestor = [];
+            $textSubsByCategory = [];
+            $products = $this->db->query("SELECT id, categoria_id, categoria_secundaria_id, subcategoria
+                                          FROM productos WHERE activo = 1 AND es_tienda = 1 AND es_vendible = 1");
+            while ($product = $products->fetch(PDO::FETCH_ASSOC)) {
+                foreach (array_unique([$product['categoria_id'], $product['categoria_secundaria_id']]) as $assignedId) {
+                    if (!isset($categoriesById[$assignedId])) {
+                        continue;
+                    }
+                    foreach (explode(',', (string)$product['subcategoria']) as $label) {
+                        $label = trim($label);
+                        if ($label !== '') {
+                            $textSubsByCategory[$assignedId][$label] = $label;
+                        }
+                    }
+                    $visited = [];
+                    $categoryId = $assignedId;
+                    while (isset($categoriesById[$categoryId]) && !isset($visited[$categoryId])) {
+                        $visited[$categoryId] = true;
+                        $productsByCategory[$categoryId][$product['id']] = true;
+                        $categoryIdsByAncestor[$categoryId][$assignedId] = true;
+                        $categoryId = $categoriesById[$categoryId]['parent_id'];
+                    }
                 }
             }
 
@@ -465,23 +487,19 @@ class TiendaRepository
                     continue;
                 }
 
-                // Omitir categorías sin productos activos y publicados en tienda
-                if ((int)$cat['productos_count'] <= 0) {
+                $productCount = count($productsByCategory[$catId] ?? []);
+                if ($productCount === 0) {
                     continue;
                 }
 
-                $subs = $subcategoriesByParent[$catId] ?? [];
-
-                try {
-                    $subStmt = $this->db->prepare("SELECT DISTINCT subcategoria FROM productos WHERE (categoria_id = ? OR categoria_secundaria_id = ?) AND subcategoria IS NOT NULL AND subcategoria != '' AND activo = 1 AND es_tienda = 1 AND es_vendible = 1");
-                    $subStmt->execute([$catId, $catId]);
-                    $textSubs = $subStmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
-                    foreach ($textSubs as $ts) {
-                        if (!in_array($ts, $subs, true)) {
-                            $subs[] = $ts;
-                        }
+                $subcategoryIds = [];
+                foreach ($childrenByParent[$catId] ?? [] as $child) {
+                    if (!empty($productsByCategory[$child['id']])) {
+                        $subcategoryIds[$child['name']] = array_keys($categoryIdsByAncestor[$child['id']]);
                     }
-                } catch (\Throwable $e) {}
+                }
+                $subs = array_unique(array_merge(array_keys($subcategoryIds), array_values($textSubsByCategory[$catId] ?? [])));
+                $subs = array_values(array_filter(array_map('strval', $subs), static fn(string $label) => $label !== 'Todos'));
 
                 $result[] = [
                     'id' => $cat['name'],
@@ -492,7 +510,9 @@ class TiendaRepository
                     'imagen_url' => $cat['image'] ?? null,
                     'es_destacada' => (bool)$cat['es_destacada'],
                     'subcategories' => !empty($subs) ? array_merge(['Todos'], array_values(array_unique($subs))) : [],
-                    'productos_count' => (int)$cat['productos_count'],
+                    'category_ids' => array_keys($categoryIdsByAncestor[$catId]),
+                    'subcategory_ids' => (object)$subcategoryIds,
+                    'productos_count' => $productCount,
                 ];
             }
             return $result;

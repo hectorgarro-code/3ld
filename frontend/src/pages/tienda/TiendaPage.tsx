@@ -66,6 +66,8 @@ export interface Category {
   icon: string;
   image?: string | null;
   subcategories: string[];
+  category_ids?: number[];
+  subcategory_ids?: Record<string, number[]>;
   es_destacada?: boolean;
   productos_count?: number;
 }
@@ -76,8 +78,10 @@ export interface StoreProduct {
   category: string;
   tipo?: string;
   subcategory?: string;
+  subcategoria?: string;
   secondaryCategory?: string;
-  categoria_secundaria_id?: number | null;
+  categoria_id?: number | string | null;
+  categoria_secundaria_id?: number | string | null;
   price: number;
   oldPrice?: number | null;
   stock_actual?: number | string;
@@ -265,16 +269,15 @@ export default function TiendaPage() {
       const dynamicCats = rawCategories
         .map((c: any) => {
           const catName = c.nombre || c.name || '';
-          const countFromProds = loadedProducts.filter(
-            (p: any) => p.category === catName || (c.categoria_id && String(p.categoria_id) === String(c.categoria_id)) || (c.id && String(p.categoria_id) === String(c.id))
-          ).length;
-          const count = loadedProducts.length > 0 ? countFromProds : (Number(c.productos_count) || 0);
+          const count = Number(c.productos_count) || 0;
           return {
             id: catName,
             name: catName,
             icon: c.icono || c.icon || '✨',
             image: c.image || c.imagen_url || c.imagen || null,
             subcategories: c.subcategories || [],
+            category_ids: c.category_ids,
+            subcategory_ids: c.subcategory_ids,
             es_destacada: Boolean(c.es_destacada),
             productos_count: count
           };
@@ -1091,16 +1094,6 @@ export default function TiendaPage() {
     return cart.reduce((sum, item) => sum + item.qty, 0);
   }, [cart]);
 
-  const categoryProductCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    products.forEach((p) => {
-      if (p.category) {
-        counts[p.category] = (counts[p.category] || 0) + 1;
-      }
-    });
-    return counts;
-  }, [products]);
-
   const freeShippingThreshold = LOCAL_FREE_SHIPPING_THRESHOLD;
   const cartSignature = useRef('');
   const cartWasOpen = useRef(false);
@@ -1132,23 +1125,28 @@ export default function TiendaPage() {
     } : null;
 
   const mobileFeaturedCategories = useMemo(() => {
-    const nonAll = categories.filter((c) => c.id !== 'all' && (categoryProductCounts[c.name] ?? c.productos_count ?? 0) > 0);
+    const nonAll = categories.filter((c) => c.id !== 'all' && (c.productos_count ?? 0) > 0);
     const destacadas = nonAll.filter((c) => c.es_destacada);
     if (destacadas.length >= 3) {
       return destacadas.slice(0, 3);
     }
     const rest = nonAll.filter((c) => !c.es_destacada);
     return [...destacadas, ...rest].slice(0, 3);
-  }, [categories, categoryProductCounts]);
+  }, [categories]);
 
   const currentCategoryData = useMemo(() => {
     return categories.find((c) => c.id === selectedCategory || c.name === selectedCategory) || categories[0] || INITIAL_CATEGORIES[0];
   }, [categories, selectedCategory]);
 
   const filteredProducts = useMemo(() => {
+    const categoryIds = new Set(currentCategoryData.category_ids);
+    const selectedSubcategoryIds = currentCategoryData.subcategory_ids?.[selectedSubcategory];
+    const subcategoryIds = new Set(Array.isArray(selectedSubcategoryIds) ? selectedSubcategoryIds : []);
     return products
       .filter((p) => {
-        const pSubcategories = (p.subcategory || '')
+        const productCategoryIds = [Number(p.categoria_id), Number(p.categoria_secundaria_id)];
+        const productSubcategory = p.subcategory || p.subcategoria || '';
+        const pSubcategories = productSubcategory
           .split(',')
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean);
@@ -1166,14 +1164,17 @@ export default function TiendaPage() {
                         || subcatsLower.includes((p.secondaryCategory || '').toLowerCase())
                         || pSubcategories.includes(catIdLower)
                         || pSubcategories.includes(catNameLower);
-          if (!catMatch) return false;
+          const matchesCategory = categoryIds.size > 0 && productCategoryIds.some(Boolean)
+            ? productCategoryIds.some((id) => categoryIds.has(id))
+            : catMatch;
+          if (!matchesCategory) return false;
         }
         if (selectedSubcategory !== 'all') {
           const subcatLower = selectedSubcategory.toLowerCase();
-          const subMatch = (p.subcategory || '').toLowerCase() === subcatLower
-                        || (p.category || '').toLowerCase() === subcatLower
-                        || (p.secondaryCategory || '').toLowerCase() === subcatLower
-                        || pSubcategories.includes(subcatLower);
+          const matchesSubcategoryId = subcategoryIds.size > 0 && productCategoryIds.some(Boolean)
+            ? productCategoryIds.some((id) => subcategoryIds.has(id))
+            : (p.category || '').toLowerCase() === subcatLower || (p.secondaryCategory || '').toLowerCase() === subcatLower;
+          const subMatch = matchesSubcategoryId || productSubcategory.toLowerCase() === subcatLower || pSubcategories.includes(subcatLower);
           if (!subMatch) return false;
         }
         if (stockFilter === 'ready' && !isProductInStock(p)) return false;
@@ -1184,7 +1185,7 @@ export default function TiendaPage() {
           const inTitle = (p.title || '').toLowerCase().includes(query);
           const inDesc = (p.description || '').toLowerCase().includes(query);
           const inCat = (p.category || '').toLowerCase().includes(query);
-          const inSub = pSubcategories.some((s) => s.includes(query)) || (p.subcategory || '').toLowerCase().includes(query);
+          const inSub = pSubcategories.some((s) => s.includes(query)) || productSubcategory.toLowerCase().includes(query);
           if (!inTitle && !inDesc && !inCat && !inSub) return false;
         }
         return true;
@@ -1476,10 +1477,10 @@ export default function TiendaPage() {
           {/* PC / Desktop: En una o más líneas con wrap */}
           <div className="hidden h-14 items-center gap-2 overflow-x-auto md:flex [&>button]:shrink-0">
             {categories
-              .filter((cat) => cat.id === 'all' || (categoryProductCounts[cat.name] ?? cat.productos_count ?? 0) > 0)
+              .filter((cat) => cat.id === 'all' || (cat.productos_count ?? 0) > 0)
               .map((cat) => {
               const active = selectedCategory === cat.id || (selectedCategory === 'all' && cat.id === 'all');
-              const count = cat.id === 'all' ? products.length : (categoryProductCounts[cat.name] ?? cat.productos_count ?? 0);
+              const count = cat.id === 'all' ? products.length : (cat.productos_count ?? 0);
               const isDestacada = Boolean(cat.es_destacada && cat.id !== 'all');
               return (
                 <button
@@ -1528,14 +1529,14 @@ export default function TiendaPage() {
               <Menu className="w-4 h-4 text-white" />
               <span>Categorías</span>
               <span className="bg-white/25 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full">
-                {categories.filter((c) => c.id !== 'all' && (categoryProductCounts[c.name] ?? c.productos_count ?? 0) > 0).length || ''}
+                {categories.filter((c) => c.id !== 'all' && (c.productos_count ?? 0) > 0).length || ''}
               </span>
             </button>
 
             {/* Las 3 más utilizadas / destacadas */}
             {mobileFeaturedCategories.map((cat) => {
               const active = selectedCategory === cat.id;
-              const count = categoryProductCounts[cat.name] ?? cat.productos_count ?? 0;
+              const count = cat.productos_count ?? 0;
               const isDestacada = Boolean(cat.es_destacada && cat.id !== 'all');
               return (
                 <button
@@ -1599,13 +1600,14 @@ export default function TiendaPage() {
 
       {/* Subcategory Pills */}
       {currentCategoryData.subcategories.length > 0 && (
-        <div className="bg-[#F8F7FD] border-b border-slate-200 py-2 px-4">
+        <nav aria-label="Subcategorías" className="bg-[#F8F7FD] border-b border-slate-200 py-2 px-4">
           <div className="max-w-7xl mx-auto flex items-center gap-2 overflow-x-auto no-scrollbar">
             {currentCategoryData.subcategories.map((sub) => {
               const active = selectedSubcategory === sub || (selectedSubcategory === 'all' && sub === 'Todos');
               return (
                 <button
                   key={sub}
+                  aria-pressed={active}
                   onClick={() => setSelectedSubcategory(sub === 'Todos' ? 'all' : sub)}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
                     active
@@ -1618,7 +1620,7 @@ export default function TiendaPage() {
               );
             })}
           </div>
-        </div>
+        </nav>
       )}
 
       {/* Catalog Grid Section */}
@@ -2619,7 +2621,7 @@ export default function TiendaPage() {
             <div className="p-3 overflow-y-auto max-h-[75vh] flex-1">
               <div className="grid grid-cols-2 gap-2.5">
                 {categories
-                  .filter((cat) => cat.id === 'all' || (categoryProductCounts[cat.name] ?? cat.productos_count ?? 0) > 0)
+                  .filter((cat) => cat.id === 'all' || (cat.productos_count ?? 0) > 0)
                   .map((cat) => {
                   const active = selectedCategory === cat.id || (selectedCategory === 'all' && cat.id === 'all');
                   return (
