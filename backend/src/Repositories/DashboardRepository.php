@@ -170,39 +170,20 @@ class DashboardRepository
             }
         } catch (\Throwable $e) {}
 
-        // Stock Valorizado
-        $stockValorizado = [
-            'total'        => 0.0,
-            'filamentos'   => 0.0,
-            'insumos'      => 0.0,
-            'mercaderia'   => 0.0,
-            'mes_anterior' => 0.0,
+        $valuations = [
+            'mercaderia' => "SELECT COALESCE(SUM(stock_actual * precio_costo), 0) FROM productos WHERE activo = 1 AND COALESCE(es_insumo, 0) = 0",
+            'insumos' => "SELECT COALESCE(SUM(stock_actual * precio_costo), 0) FROM productos WHERE activo = 1 AND es_insumo = 1",
+            'filamentos' => "SELECT COALESCE(SUM(stock_rollos * precio_compra), 0) FROM filamentos WHERE activo = 1",
         ];
-        try {
-            $stmtMercaderia = $this->db->query(
-                "SELECT COALESCE(SUM(stock_actual * precio_costo), 0) FROM productos WHERE activo = 1 AND COALESCE(es_insumo, 0) = 0"
-            );
-            $mercaderia = (float) $stmtMercaderia->fetchColumn();
-
-            $stmtInsumos = $this->db->query(
-                "SELECT COALESCE(SUM(stock_actual * precio_costo), 0) FROM productos WHERE activo = 1 AND es_insumo = 1"
-            );
-            $insumos = (float) $stmtInsumos->fetchColumn();
-
-            $stmtFil = $this->db->query(
-                "SELECT COALESCE(SUM((COALESCE(peso_actual_g, 0) / 1000) * COALESCE(precio_compra, 15000)), 0) FROM filamentos WHERE activo = 1"
-            );
-            $filamentos = (float) $stmtFil->fetchColumn();
-
-            $totalStock = $mercaderia + $insumos + $filamentos;
-            $stockValorizado = [
-                'total'        => $totalStock,
-                'filamentos'   => $filamentos,
-                'insumos'      => $insumos,
-                'mercaderia'   => $mercaderia,
-                'mes_anterior' => round($totalStock * 0.95, 2),
-            ];
-        } catch (\Throwable $e) {}
+        $stockValorizado = [];
+        foreach ($valuations as $key => $sql) {
+            $stockValorizado[$key] = 0.0;
+            try {
+                $stockValorizado[$key] = (float) $this->db->query($sql)->fetchColumn();
+            } catch (\Throwable $e) {}
+        }
+        $stockValorizado['total'] = array_sum($stockValorizado);
+        $stockValorizado['mes_anterior'] = round($stockValorizado['total'] * 0.95, 2);
 
         return [
             'ventas_hoy'          => $ventasHoy,

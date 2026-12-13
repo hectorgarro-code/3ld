@@ -26,6 +26,8 @@ const TIPOS = ['PLA', 'PETG', 'ABS', 'TPU', 'ASA', 'Resina', 'Nylon']
 
 const PRESET_COLORS = [
   { name: 'Verde', hex: '#22C55E' },
+  { name: 'Piel', hex: '#E8B894' },
+  { name: 'Marrón', hex: '#795548' },
   { name: 'Hueso', hex: '#F5F5DC' },
   { name: 'Amarillo', hex: '#FACC15' },
   { name: 'Amarillo Fluo', hex: '#CCFF00' },
@@ -385,8 +387,24 @@ function FilamentoModal({
   )
 }
 
+function stockPorColor(filamentos: Filamento[]) {
+  const grupos = new Map<string, { color: string; hex: string; rollos: number; minimo: number }>()
+  for (const filamento of filamentos) {
+    const color = filamento.color?.trim().replace(/\s+/g, ' ') || filamento.color_nombre?.trim() || 'Sin color'
+    const clave = color.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es')
+    const grupo = grupos.get(clave) ?? { color: clave === 'marron' ? 'Marrón' : clave === 'piel' ? 'Piel' : color, hex: filamento.color_hex || '#808080', rollos: 0, minimo: 0 }
+    grupo.rollos += Number(filamento.stock_rollos) || 0
+    // El umbral de una marca se puede cubrir con existencias de otra.
+    grupo.minimo = Math.max(grupo.minimo, Number(filamento.stock_minimo_rollos) || 0)
+    grupos.set(clave, grupo)
+  }
+  const prioridad = (g: { rollos: number; minimo: number }) => g.rollos === 0 ? 0 : g.rollos <= g.minimo ? 1 : 2
+  return [...grupos.values()].sort((a, b) => prioridad(a) - prioridad(b) || a.color.localeCompare(b.color, 'es'))
+}
+
 export default function FilamentosPage() {
-  const { data: filamentos, isLoading } = useFilamentos()
+  const { data: filamentos, isLoading, isError, refetch } = useFilamentos({ all: true })
+  const [vista, setVista] = useState<'detalle' | 'color'>('detalle')
   const [showModal, setShowModal] = useState(false)
   const [editing, setEditing] = useState<Filamento | undefined>()
   const [isDuplicate, setIsDuplicate] = useState(false)
@@ -412,6 +430,7 @@ export default function FilamentosPage() {
   const bajosStock = filamentos?.filter(
     (f) => f.stock_rollos <= f.stock_minimo_rollos
   ).length ?? 0
+  const colores = vista === 'color' ? stockPorColor(filamentos ?? []) : []
 
   return (
     <div className="space-y-4">
@@ -432,11 +451,41 @@ export default function FilamentosPage() {
         </button>
       </div>
 
-      {isLoading ? (
+      <div className="flex gap-2" role="group" aria-label="Vista de inventario">
+        {(['detalle', 'color'] as const).map(opcion => (
+          <button key={opcion} type="button" aria-pressed={vista === opcion} onClick={() => setVista(opcion)}
+            className={cn('rounded-xl px-4 py-2 text-sm font-bold', vista === opcion ? 'bg-primary text-white' : 'bg-white text-slate-700 border border-slate-200')}>
+            {opcion === 'detalle' ? 'Detalle' : 'Por color'}
+          </button>
+        ))}
+      </div>
+
+      {isError && !filamentos ? (
+        <p role="alert" className="text-sm text-red-700">No se pudo cargar el stock. <button className="underline" onClick={() => void refetch()}>Reintentar</button></p>
+      ) : isLoading ? (
         <div className="space-y-3">
           {[...Array(4)].map((_, i) => (
             <div key={i} className="h-32 animate-pulse rounded-2xl bg-white card-shadow" />
           ))}
+        </div>
+      ) : colores.length > 0 ? (
+        <div className="space-y-3">
+          <p className="text-xs text-slate-600">Se suman los rollos de todas las marcas. El mínimo por color es el mayor de los mínimos configurados para ese color.</p>
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {colores.map(grupo => {
+              const estado = grupo.rollos === 0 ? 'Sin stock' : grupo.rollos <= grupo.minimo ? 'Stock bajo' : 'Disponible'
+              return (
+                <li key={grupo.color} className="rounded-2xl border border-slate-100 bg-white p-4 card-shadow">
+                  <div className="flex items-center gap-3">
+                    <span aria-hidden="true" className="h-8 w-8 shrink-0 rounded-lg border border-black/10" style={{ backgroundColor: grupo.hex }} />
+                    <span className="font-black text-slate-800">{grupo.color}</span>
+                  </div>
+                  <p className="mt-2 text-lg font-bold text-slate-800">{grupo.rollos} {grupo.rollos === 1 ? 'rollo' : 'rollos'}</p>
+                  <p className={cn('text-xs font-bold', estado === 'Disponible' ? 'text-slate-600' : 'text-red-700')}>{estado} · Mínimo: {grupo.minimo}</p>
+                </li>
+              )
+            })}
+          </ul>
         </div>
       ) : filamentos && filamentos.length > 0 ? (
         <div className="space-y-3">

@@ -49,7 +49,7 @@ class FilamentosController
             $sql = "SELECT f.*, ROUND(f.precio_compra / 1000, 4) AS costo_por_gramo
                     FROM filamentos f
                     {$where}
-                    ORDER BY f.nombre ASC
+                    ORDER BY f.nombre ASC, f.id ASC
                     LIMIT {$perPage} OFFSET {$offset}";
 
             $stmt = $db->prepare($sql);

@@ -8,19 +8,27 @@ interface FilamentosParams {
   per_page?: number
 }
 
-export function useFilamentos(params?: FilamentosParams & { search?: string }) {
-  const { search, ...rest } = params ?? {}
+export function useFilamentos(params?: FilamentosParams & { search?: string; all?: boolean }) {
+  const { search, all, ...rest } = params ?? {}
   const apiParams: FilamentosParams = { ...rest }
   if (search) apiParams.q = search
 
-  // Backend queries v_filamentos view which computes costo_por_gramo
   return useQuery<Filamento[]>({
     queryKey: ['filamentos', params],
-    queryFn: async () => {
-      const { data } = await api.get<PaginatedResponse<Filamento>>('/filamentos', {
-        params: apiParams,
-      })
-      return data.data
+    queryFn: async ({ signal }) => {
+      const fetchPage = (params: FilamentosParams) =>
+        api.get<PaginatedResponse<Filamento>>('/filamentos', { params, signal }).then(response => response.data)
+      if (!all) return (await fetchPage(apiParams)).data
+
+      const first = await fetchPage({ ...apiParams, page: 1, per_page: 1000 })
+      const filamentos = new Map(first.data.map(filamento => [filamento.id, filamento]))
+      let lastPage = first.meta.last_page
+      for (let page = 2; page <= lastPage; page++) {
+        const next = await fetchPage({ ...apiParams, page, per_page: 1000 })
+        next.data.forEach(filamento => filamentos.set(filamento.id, filamento))
+        lastPage = next.meta.last_page
+      }
+      return [...filamentos.values()]
     },
   })
 }
@@ -29,21 +37,7 @@ export function useCreateFilamento() {
   const queryClient = useQueryClient()
   return useMutation<Filamento, Error, Partial<Filamento>>({
     mutationFn: async (payload) => {
-      // Map frontend fields to backend column names
-      const p = payload as any
-      const backendPayload = {
-        nombre:         p.nombre,
-        marca:          p.marca,
-        tipo:           p.tipo,
-        color:          p.color ?? p.color_nombre,
-        color_hex:      p.color_hex,
-        peso_total_g:   p.peso_total_g ?? p.peso_inicial,
-        peso_restante_g:p.peso_restante_g ?? p.peso_restante,
-        stock_minimo_g: p.stock_minimo_g,
-        precio_compra:  p.precio_compra,
-        proveedor:      p.proveedor,
-      }
-      const { data } = await api.post<ApiResponse<Filamento>>('/filamentos', backendPayload)
+      const { data } = await api.post<ApiResponse<Filamento>>('/filamentos', { ...payload, color: payload.color ?? payload.color_nombre })
       return data.data
     },
     onSuccess: () => {
@@ -57,27 +51,15 @@ export function useUpdateFilamento() {
   const queryClient = useQueryClient()
   return useMutation<Filamento, Error, { id: number; payload: Partial<Filamento> }>({
     mutationFn: async ({ id, payload }) => {
-      const p = payload as any
-      const backendPayload = {
-        nombre:         p.nombre,
-        marca:          p.marca,
-        tipo:           p.tipo,
-        color:          p.color ?? p.color_nombre,
-        color_hex:      p.color_hex,
-        peso_total_g:   p.peso_total_g ?? p.peso_inicial,
-        peso_restante_g:p.peso_restante_g ?? p.peso_restante,
-        stock_minimo_g: p.stock_minimo_g,
-        precio_compra:  p.precio_compra,
-        proveedor:      p.proveedor,
-      }
       const { data } = await api.put<ApiResponse<Filamento>>(
         `/filamentos/${id}`,
-        backendPayload
+        { ...payload, color: payload.color ?? payload.color_nombre }
       )
       return data.data
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['filamentos'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] })
     },
   })
 }
@@ -90,6 +72,7 @@ export function useDeleteFilamento() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['filamentos'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] })
     },
   })
 }
