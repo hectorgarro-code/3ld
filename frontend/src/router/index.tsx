@@ -83,7 +83,7 @@ function RootEntryPage() {
   if (isTiendaDomain) {
     return (
       <Suspense fallback={<PageLoader />}>
-        <TiendaPage />
+        <TiendaPage homepage />
       </Suspense>
     )
   }

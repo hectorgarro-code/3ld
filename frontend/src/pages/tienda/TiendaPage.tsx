@@ -218,7 +218,13 @@ const hasValidSize = (size?: string | null) => {
 
 const CATALOG_BATCH_SIZE = 24;
 
-export default function TiendaPage() {
+const StorefrontHome = React.lazy(() => import('@/components/tienda/StorefrontHome'));
+
+export default function TiendaPage({ homepage = false }: { homepage?: boolean }) {
+  const [opensOnHome] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return homepage && !['categoria', 'subcategoria', 'buscar', 'producto'].some(key => params.has(key));
+  });
   // Data Fetching con React Query y caché instantáneo en LocalStorage
   const { data: products = [], isLoading: isLoadingProducts } = useQuery<StoreProduct[]>({
     queryKey: ['tienda-productos-publicos'],
@@ -319,6 +325,21 @@ export default function TiendaPage() {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedSubcategory, setSelectedSubcategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const showHome = opensOnHome && !searchQuery.trim();
+  const startShopping = () => {
+    if (!opensOnHome && /^(?:(?:www\.)?3ld\.com\.ar$|tienda\.)/i.test(window.location.hostname)) {
+      window.location.assign('/');
+      return;
+    }
+    setSelectedCategory('all');
+    setSelectedSubcategory('all');
+    setSearchQuery('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const updateStoreSearch = (value: string) => {
+    if (showHome && value.trim()) window.scrollTo({ top: 0 });
+    setSearchQuery(value);
+  };
   const [stockFilter, setStockFilter] = useState('all'); // all, ready, custom
   const [catalogBatch, setCatalogBatch] = useState({ filterKey: '', limit: CATALOG_BATCH_SIZE });
   const [sortOption, setSortOption] = useState('featured');
@@ -1371,8 +1392,8 @@ export default function TiendaPage() {
       )}
 
       {/* Top Notification Bar */}
-      <div className="bg-gradient-to-r from-[#6B66C8] via-[#5752B3] to-[#6B66C8] text-white text-[11px] sm:text-xs py-2 px-4 text-center font-bold tracking-wide flex items-center justify-center gap-2 border-b border-[#5752B3]">
-        <span className="w-2.5 h-2.5 rounded-full bg-[#F7C731] animate-pulse"></span>
+      <div className={`${showHome ? "bg-[#332359]" : "bg-gradient-to-r from-[#6B66C8] via-[#5752B3] to-[#6B66C8] border-b border-[#5752B3]"} text-white text-[11px] sm:text-xs py-2 px-4 text-center font-bold tracking-wide flex items-center justify-center gap-2`}>
+        {!showHome && <span className="w-2.5 h-2.5 rounded-full bg-[#F7C731] animate-pulse"></span>}
         <span>🚚 <strong>Envío local gratis desde $30.000</strong> | {LOCAL_COVERAGE}</span>
       </div>
 
@@ -1381,25 +1402,21 @@ export default function TiendaPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 gap-3">
             {/* Logo 3LD Estándar */}
-            <div
-              onClick={() => {
-                setSelectedCategory('all');
-                setSelectedSubcategory('all');
-                setSearchQuery('');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
+            <button
+              type="button"
+              onClick={startShopping}
               className="flex items-center gap-2 cursor-pointer group select-none"
-              title="3LD - Inicio"
+              aria-label="3LD - Inicio"
             >
               <img src="/logo.png" alt="3LD Logo" width={300} height={131} className="h-10 sm:h-12 w-auto shrink-0 object-contain transition group-hover:scale-105" />
-            </div>
+            </button>
 
             {/* Desktop Search Bar */}
             <div className="hidden md:flex min-w-0 flex-1 max-w-md mx-6 relative">
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => updateStoreSearch(e.target.value)}
                 placeholder="Buscar productos (ej: Stitch, cortantes)…"
                 className="w-full pl-10 pr-10 py-2 bg-slate-100/90 border border-slate-200 rounded-full text-xs focus:outline-none focus:ring-2 focus:ring-[#6B66C8] focus:bg-white transition"
               />
@@ -1455,7 +1472,7 @@ export default function TiendaPage() {
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => updateStoreSearch(e.target.value)}
                 placeholder="Buscar productos (ej: Stitch, cortantes)…"
                 className="w-full pl-10 pr-8 py-2.5 bg-slate-100 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:bg-white transition"
               />
@@ -1470,6 +1487,11 @@ export default function TiendaPage() {
         </div>
       </header>
 
+      {showHome ? (
+        <React.Suspense fallback={null}>
+          <StorefrontHome products={products} categories={categories} loading={isLoadingProducts} onOpenProduct={openProductModal} />
+        </React.Suspense>
+      ) : <>
       {/* Category Navigation Bar (Multi-line on PC, Top 3 + Menu on Mobile) */}
       <section className="bg-white border-b border-slate-200 sticky top-16 z-30 shadow-2xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -2077,6 +2099,7 @@ export default function TiendaPage() {
           </div>
         </footer>
       </main>
+      </>}
 
       <a href="/envios-devoluciones.html#arrepentimiento" className="fixed bottom-3 left-3 z-40 bg-white border rounded-full px-3 py-2 text-xs font-bold shadow">Botón de arrepentimiento</a>
 
@@ -2696,12 +2719,7 @@ export default function TiendaPage() {
       {/* Mobile Bottom Navigation Bar */}
       <nav data-testid="store-mobile-navigation" className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-6 py-2 flex items-center justify-between shadow-lg">
         <button
-          onClick={() => {
-            setSelectedCategory('all');
-            setSelectedSubcategory('all');
-            setSearchQuery('');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
+          onClick={startShopping}
           className="flex flex-col items-center text-slate-700 hover:text-cyan-600 active:scale-95"
         >
           <Sparkles className="w-5 h-5" />
@@ -2733,7 +2751,7 @@ export default function TiendaPage() {
       </nav>
 
       {/* Floating Advisor WhatsApp Button */}
-      {!isCartOpen && (
+      {!showHome && !isCartOpen && (
         <div className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-30 flex items-center group print:hidden">
           {/* Tooltip visible on hover */}
           <div className="pointer-events-none absolute right-full mr-3 whitespace-nowrap rounded-xl bg-slate-900/90 backdrop-blur-md px-3.5 py-2 text-xs font-semibold text-white shadow-xl opacity-0 translate-x-2 transition-all duration-200 group-hover:opacity-100 group-hover:translate-x-0 flex items-center gap-1.5 border border-slate-700/50">
