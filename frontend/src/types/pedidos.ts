@@ -46,6 +46,9 @@ export interface CompraTienda {
 export interface PedidoItemFlattened extends PedidoItem {
   origen?: PedidoOrigen
   producto_variante?: string
+  producto_base_nombre?: string | null
+  producto_imagen_url?: string | null
+  pedido_notas?: string | null
   numero_pedido: string
   fecha_entrega_estimada?: string | null
   pedido_fecha?: string

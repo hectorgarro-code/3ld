@@ -103,8 +103,8 @@ export function useCambiarEstadoPedido() {
   })
 }
 
-export function usePedidoItems(params?: PedidosParams & { search?: string; enabled?: boolean }) {
-  const { search, estados, cliente_ids, enabled = true, ...rest } = params ?? {}
+export function usePedidoItems(params?: PedidosParams & { search?: string; enabled?: boolean; all?: boolean }) {
+  const { search, estados, cliente_ids, enabled = true, all = false, ...rest } = params ?? {}
   const apiParams: Record<string, any> = { ...rest }
   if (search) apiParams.q = search
   if (estados && estados.length > 0) apiParams.estados = estados.join(',')
@@ -112,11 +112,20 @@ export function usePedidoItems(params?: PedidosParams & { search?: string; enabl
 
   return useQuery<PaginatedResponse<PedidoItemFlattened>>({
     queryKey: ['pedido_items', params],
-    queryFn: async () => {
-      const { data } = await api.get<PaginatedResponse<PedidoItemFlattened>>('/pedidos/items', {
-        params: apiParams,
-      })
-      return data
+    queryFn: async ({ signal }) => {
+      const fetchPage = (params: Record<string, unknown>) =>
+        api.get<PaginatedResponse<PedidoItemFlattened>>('/pedidos/items', { params, signal }).then(response => response.data)
+      if (!all) return fetchPage(apiParams)
+
+      const first = await fetchPage({ ...apiParams, page: 1, per_page: 1000 })
+      const items = new Map(first.data.map(item => [item.id, item]))
+      let lastPage = first.meta.last_page
+      for (let page = 2; page <= lastPage; page++) {
+        const next = await fetchPage({ ...apiParams, page, per_page: 1000 })
+        next.data.forEach(item => items.set(item.id, item))
+        lastPage = next.meta.last_page
+      }
+      return { data: [...items.values()], meta: first.meta }
     },
     enabled,
   })

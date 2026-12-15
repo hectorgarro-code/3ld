@@ -747,7 +747,8 @@ class PedidoRepository
         $total = (int) $stmtCount->fetchColumn();
 
         $sql = "SELECT pi.*, COALESCE(NULLIF(pi.descripcion, ''), pr.nombre, 'Artículo sin nombre') AS producto_nombre,
-                       pr.variante AS producto_variante,
+                       pr.variante AS producto_variante, pr.nombre AS producto_base_nombre,
+                       pr.imagen_url AS producto_imagen_url, p.notas AS pedido_notas,
                        COALESCE(NULLIF(pi.archivo_url, ''), pr.archivo_url) AS archivo_url,
                        p.numero_pedido, p.fecha_entrega_estimada, p.created_at AS pedido_fecha,
                         " . PedidosTienda::ORIGEN . " AS origen,
@@ -758,7 +759,7 @@ class PedidoRepository
                 LEFT JOIN clientes c ON c.id = p.cliente_id
                 LEFT JOIN pedido_origen o ON o.pedido_id = p.id
                 {$where}
-                ORDER BY p.created_at DESC
+                ORDER BY p.created_at DESC, pi.id DESC
                 LIMIT {$perPage} OFFSET {$offset}";
 
         $stmt = $this->db->prepare($sql);

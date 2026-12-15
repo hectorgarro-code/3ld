@@ -9,6 +9,8 @@ import type { PedidoEstado } from '@/types'
 import { ProductoTableView } from '@/components/ventas/ProductoTableView'
 import { PedidoCard } from '@/components/ventas/PedidoCard'
 import { MultiSelectFilter } from '@/components/ui/MultiSelectFilter'
+import { ProduccionConsolidada } from '@/components/ventas/ProduccionConsolidada'
+import { ESTADOS_PRODUCCION, esEstadoProduccion } from '@/lib/produccion-consolidada'
 
 const ESTADOS: { value: PedidoEstado; label: string; color: string }[] = [
   { value: 'presupuesto', label: 'Presupuesto', color: 'bg-slate-100 text-slate-700 border border-slate-200' },
@@ -21,7 +23,7 @@ const ESTADOS: { value: PedidoEstado; label: string; color: string }[] = [
 ]
 
 export default function VentasPage() {
-  const [vista, setVista] = useState<'producto' | 'pedido'>('producto')
+  const [vista, setVista] = useState<'producto' | 'pedido' | 'produccion'>('producto')
   const [origen, setOrigen] = useState<'no_tienda' | 'local' | 'sin_confirmar'>('no_tienda')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -52,7 +54,18 @@ export default function VentasPage() {
     enabled: vista === 'producto',
   })
 
-  const isLoading = vista === 'pedido' ? pedidosQuery.isLoading : itemsQuery.isLoading
+  const estadosProduccion = ventasEstados.length ? ventasEstados.filter(esEstadoProduccion) : [...ESTADOS_PRODUCCION]
+  const produccionQuery = usePedidoItems({
+    origen,
+    estados: estadosProduccion,
+    cliente_ids: ventasClientes,
+    search: debouncedSearch || undefined,
+    enabled: vista === 'produccion' && estadosProduccion.length > 0,
+    all: true,
+  })
+  const isLoading = vista === 'pedido' ? pedidosQuery.isLoading : vista === 'produccion' ? produccionQuery.isLoading : itemsQuery.isLoading
+  const nombreVista = vista === 'producto' ? 'Por Producto' : vista === 'pedido' ? 'Por Pedido' : 'Producción consolidada'
+  const totalItems = vista === 'pedido' ? pedidosQuery.data?.data.length : vista === 'produccion' ? produccionQuery.data?.data.length : itemsQuery.data?.data.length
 
   return (
     <div className="relative space-y-4 pb-4 print:space-y-2 print:pb-0 print:w-full">
@@ -91,7 +104,7 @@ export default function VentasPage() {
         <div>
           <h1 className="text-lg font-black uppercase tracking-wide">3LD · Listado de Ventas / Pedidos</h1>
           <p className="text-[11px] text-slate-600 font-medium">
-            Vista: {vista === 'producto' ? 'Por Producto' : 'Por Pedido'}
+            Vista: {nombreVista}
             {ventasEstados.length > 0 && ` | Estados: ${ventasEstados.map(e => ESTADOS.find(x => x.value === e)?.label).filter(Boolean).join(', ')}`}
             {ventasClientes.length > 0 && ` | Clientes: ${ventasClientes.map(cid => clientesData?.data.find(c => c.id === cid)?.nombre).filter(Boolean).join(', ')}`}
             {search && ` | Búsqueda: "${search}"`}
@@ -99,17 +112,17 @@ export default function VentasPage() {
         </div>
         <div className="text-right text-[10px] text-slate-500 font-mono">
           <p>Fecha: {new Date().toLocaleDateString('es-AR')} {new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</p>
-          <p>Total ítems: {vista === 'producto' ? (itemsQuery.data?.data?.length || 0) : (pedidosQuery.data?.data?.length || 0)}</p>
+          <p>Total ítems: {totalItems ?? 0}</p>
         </div>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-4 print-hidden justify-between items-start sm:items-center">
         {/* View Toggle */}
-        <div className="flex gap-2 rounded-xl bg-white card-shadow p-1 w-full sm:w-64">
+        <div className="flex w-full flex-wrap gap-1 rounded-xl bg-white card-shadow p-1 sm:w-auto">
           <button
             onClick={() => setVista('producto')}
             className={cn(
-              'flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-sm font-bold transition-all',
+              'flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold transition-all',
               vista === 'producto' ? 'bg-primary text-white' : 'text-slate-500 hover:text-primary hover:bg-slate-50'
             )}
           >
@@ -119,12 +132,16 @@ export default function VentasPage() {
           <button
             onClick={() => setVista('pedido')}
             className={cn(
-              'flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-sm font-bold transition-all',
+              'flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold transition-all',
               vista === 'pedido' ? 'bg-primary text-white' : 'text-slate-500 hover:text-primary hover:bg-slate-50'
             )}
           >
             <Package className="h-4 w-4" />
             Por Pedido
+          </button>
+          <button type="button" aria-pressed={vista === 'produccion'} onClick={() => setVista('produccion')}
+            className={cn('whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold', vista === 'produccion' ? 'bg-primary text-white' : 'text-slate-500 hover:bg-slate-50 hover:text-primary')}>
+            Producción consolidada
           </button>
         </div>
 
@@ -151,7 +168,7 @@ export default function VentasPage() {
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
         <input
           type="search"
-          placeholder={vista === 'producto' ? "Buscar por producto, cliente o pedido..." : "Buscar por cliente o número..."}
+          placeholder={vista !== 'pedido' ? "Buscar por producto, cliente o pedido..." : "Buscar por cliente o número..."}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="w-full rounded-xl border border-slate-100 bg-white card-shadow py-3 pl-10 pr-4 text-sm text-slate-800 placeholder-gray-500 outline-none transition-colors focus:border-primary"
@@ -190,6 +207,13 @@ export default function VentasPage() {
             <div key={i} className="h-24 animate-pulse rounded-2xl bg-white card-shadow" />
           ))}
         </div>
+      ) : vista === 'produccion' ? (
+        produccionQuery.isError ? (
+          <p role="alert" className="rounded-xl bg-white p-5 text-sm text-red-700">
+            No se pudo cargar la producción consolidada.{' '}
+            <button type="button" className="underline" onClick={() => void produccionQuery.refetch()}>Reintentar</button>
+          </p>
+        ) : <ProduccionConsolidada items={produccionQuery.data?.data ?? []} />
       ) : vista === 'producto' ? (
         itemsQuery.data?.data && itemsQuery.data.data.length > 0 ? (
           <div className="animate-in fade-in zoom-in-95 duration-200">
