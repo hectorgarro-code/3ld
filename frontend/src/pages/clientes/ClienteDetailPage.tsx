@@ -9,6 +9,8 @@ import { ChevronLeft, Phone, Mail, MapPin, Edit3, ShoppingBag, Calendar } from '
 import type { PedidoEstado } from '@/types'
 import { ClienteFormModal } from '@/components/clientes/ClienteFormModal'
 
+import { CuentaCorrientePanel } from '@/components/clientes/CuentaCorrientePanel'
+
 const estadoColors: Record<PedidoEstado, string> = {
   presupuesto: 'bg-slate-100 text-slate-700 border border-slate-200',
   aprobado: 'bg-sky-100 text-sky-800 border border-sky-200',
@@ -156,6 +158,8 @@ export default function ClienteDetailPage() {
           </div>
         )}
       </div>
+
+      <CuentaCorrientePanel key={cliente.id} clienteId={cliente.id} />
 
       {/* Recent pedidos */}
       <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4">

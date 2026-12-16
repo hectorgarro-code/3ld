@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use PDO;
+use App\Services\CuentaCorriente;
 
 class DashboardRepository
 {
@@ -54,7 +55,10 @@ class DashboardRepository
 
         $saldoPorCobrar = 0.0;
         try {
-            // Saldo por cobrar calculado a nivel de ítem (coincide con el listado de ventas pendientes de cobro)
+            $cuenta = new CuentaCorriente($this->db);
+            $activa = $cuenta->disponible();
+            $filtro = $activa ? ' AND NOT EXISTS (SELECT 1 FROM cc_aperturas a WHERE a.cliente_id = p.cliente_id)' : '';
+            $saldos = $activa ? array_sum(array_column($cuenta->lineas(null), 'saldo')) / 100 : 0;
             $stmtSaldoCobrar = $this->db->query(
                 "SELECT COALESCE(SUM(
                     pi.subtotal * (1 - COALESCE(p.descuento_pct, 0) / 100)
@@ -62,9 +66,9 @@ class DashboardRepository
                 FROM pedido_items pi
                 JOIN pedidos p ON p.id = pi.pedido_id
                 WHERE pi.estado NOT IN ('cobrado', 'anulado')
-                  AND p.estado NOT IN ('anulado', 'cancelado')"
+                  AND p.estado NOT IN ('anulado', 'cancelado')" . $filtro
             );
-            $saldoPorCobrar = (float) $stmtSaldoCobrar->fetchColumn();
+            $saldoPorCobrar = (float) $stmtSaldoCobrar->fetchColumn() + $saldos;
         } catch (\Throwable $e) {
             try {
                 $stmtSaldoCobrar = $this->db->query(

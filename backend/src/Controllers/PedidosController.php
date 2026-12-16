@@ -95,6 +95,8 @@ class PedidosController
             $pedido = $this->repository->create($body, $user['id'] ?? null);
 
             return Response::success($pedido, 201);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al crear pedido: ' . $e->getMessage(), 500);
         }
@@ -113,6 +115,8 @@ class PedidosController
             $pedido = $this->repository->update($id, $body);
 
             return Response::success($pedido);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al actualizar pedido: ' . $e->getMessage(), 500);
         }
@@ -131,6 +135,8 @@ class PedidosController
             $this->repository->delete($id, $user['id'] ?? null);
 
             return Response::success(['message' => 'Pedido anulado correctamente']);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al anular pedido: ' . $e->getMessage(), 500);
         }
@@ -146,6 +152,8 @@ class PedidosController
             $item = $this->repository->updateItem($itemId, $body, $user['id'] ?? null);
 
             return Response::success($item);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al actualizar item: ' . $e->getMessage(), 500);
         }
@@ -160,6 +168,8 @@ class PedidosController
             $this->repository->deleteItem($itemId, $user['id'] ?? null);
 
             return Response::success(['message' => 'Item eliminado correctamente']);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al eliminar item: ' . $e->getMessage(), 500);
         }
@@ -179,6 +189,8 @@ class PedidosController
             $item = $this->repository->addItem($id, $body, $user['id'] ?? null);
 
             return Response::success($item, 201);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al agregar item: ' . $e->getMessage(), 500);
         }
@@ -212,6 +224,8 @@ class PedidosController
             $pedido = $this->repository->cambiarEstado($id, $nuevoEstado, $body['nota'] ?? null, $user['id'] ?? null);
 
             return Response::success($pedido);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al cambiar estado: ' . $e->getMessage(), 500);
         }
@@ -270,6 +284,8 @@ class PedidosController
             $this->repository->cambiarEstadoItem($id, $nuevoEstado, $user['id'] ?? null);
 
             return Response::success(['message' => 'Estado actualizado']);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al cambiar estado del ítem: ' . $e->getMessage(), 500);
         }
@@ -302,16 +318,26 @@ class PedidosController
                 return Response::error('Estado inválido', 422);
             }
 
-            foreach ($ids as $itemId) {
-                if ($itemId > 0) {
-                    $this->repository->cambiarEstadoItem($itemId, $nuevoEstado, $user['id'] ?? null);
+            sort($ids, SORT_NUMERIC);
+            $this->db->beginTransaction();
+            try {
+                foreach (array_unique($ids) as $itemId) {
+                    if ($itemId > 0) {
+                        $this->repository->cambiarEstadoItem($itemId, $nuevoEstado, $user['id'] ?? null);
+                    }
                 }
+                $this->db->commit();
+            } catch (Throwable $error) {
+                $this->db->rollBack();
+                throw $error;
             }
 
             return Response::success([
                 'message' => 'Estados actualizados correctamente',
                 'count'   => count($ids),
             ]);
+        } catch (\DomainException $e) {
+            return Response::error($e->getMessage(), 422);
         } catch (Throwable $e) {
             return Response::error('Error al actualizar estados en lote: ' . $e->getMessage(), 500);
         }

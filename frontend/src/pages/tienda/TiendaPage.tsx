@@ -707,6 +707,7 @@ export default function TiendaPage({ homepage = false }: { homepage?: boolean })
     }
 
     checkoutInProgress.current = true;
+    let attemptKey: string | undefined;
     setIsProcessingMp(true);
     try {
       const verifiedShipping = deliveryMethod === 'pickup'
@@ -734,7 +735,7 @@ export default function TiendaPage({ homepage = false }: { homepage?: boolean })
         },
         notas: [personalizationNotes, buyerInfo.notas.trim()].filter(Boolean).join('\n'),
       };
-      const attemptKey = await getCheckoutKey(draft);
+      attemptKey = await getCheckoutKey(draft);
       const res = await api.post('/tienda/mercadopago/crear-preferencia', {
         ...draft, analytics: getCheckoutAnalyticsIdentity(),
       }, { headers: { 'X-Checkout-Key': attemptKey } });
@@ -766,6 +767,11 @@ export default function TiendaPage({ homepage = false }: { homepage?: boolean })
       }
     } catch (err: any) {
       trackEvent({ tipo: 'pago_error', metadata: { etapa: 'checkout' } });
+      if (err?.response?.data?.errors?.code === 'reserva_vencida') {
+        finishCheckout(attemptKey);
+        setIsBuyerModalOpen(false);
+        setIsCartOpen(true);
+      }
       if (err?.response?.status === 409 && err?.response?.data?.message?.includes('El precio cambió')) {
         setPostalQuote(null);
         setIsBuyerModalOpen(false);

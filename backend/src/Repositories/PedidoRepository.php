@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Services\PedidosTienda;
+use App\Services\StockVenta;
+use App\Services\CuentaCorriente;
+use Throwable;
 use PDO;
 use Exception;
 
@@ -15,6 +18,57 @@ class PedidoRepository
     public function __construct(PDO $db)
     {
         $this->db = $db;
+    }
+
+    /**
+     * Serialize financial mutations against collections and opening balances.
+     */
+    private function enCuenta(int $id, bool $esItem, callable $cambiar): mixed
+    {
+        $cuenta = new CuentaCorriente($this->db);
+        $propia = !$this->db->inTransaction();
+        $sql = $esItem ? 'SELECT p.cliente_id FROM pedidos p JOIN pedido_items i ON i.pedido_id = p.id WHERE i.id = ?'
+            : 'SELECT cliente_id FROM pedidos WHERE id = ?';
+        $consulta = $this->db->prepare($sql);
+        $consulta->execute([$id]);
+        $cliente = (int) $consulta->fetchColumn();
+        if ($propia) $this->db->beginTransaction();
+        try {
+            if ($cliente > 0) $cuenta->bloquearCliente($cliente);
+            $consulta->execute([$id]);
+            if ((int) $consulta->fetchColumn() !== $cliente) {
+                throw new \DomainException('El pedido cambió. Volvé a cargarlo.');
+            }
+            $resultado = $cambiar($cuenta, $cliente);
+            if ($propia) $this->db->commit();
+            return $resultado;
+        } catch (Throwable $error) {
+            if ($propia) $this->db->rollBack();
+            throw $error;
+        }
+    }
+
+    private function estadosDeCobro(array &$pedidos, bool $sonItems = false): void
+    {
+        $cuenta = new CuentaCorriente($this->db);
+        if (!$pedidos || !$cuenta->disponible()) return;
+        $ids = array_unique(array_column($pedidos, $sonItems ? 'pedido_id' : 'id'));
+        $porItem = $cuenta->lineas(null, false, $ids);
+        $porPedido = [];
+        foreach ($porItem as $linea) {
+            $id = $linea['pedido_id'];
+            $porPedido[$id]['saldo'] = ($porPedido[$id]['saldo'] ?? 0) + $linea['saldo'];
+            $porPedido[$id]['aplicado'] = ($porPedido[$id]['aplicado'] ?? 0) + $linea['aplicado'];
+        }
+        foreach ($pedidos as &$pedido) {
+            $linea = ($sonItems ? $porItem : $porPedido)[$pedido['id']] ?? null;
+            if ($linea === null) continue;
+            $pedido['cobranza'] = [
+                'saldo' => $linea['saldo'],
+                'estado' => $linea['saldo'] === 0 ? 'cobrado' : ($linea['aplicado'] > 0 ? 'parcial' : 'pendiente'),
+            ];
+        }
+        unset($pedido);
     }
 
     public function recalcularTotales(int $pedidoId): void
@@ -194,6 +248,7 @@ class PedidoRepository
         }
         unset($pedido);
 
+        $this->estadosDeCobro($pedidos);
         return ['data' => $pedidos, 'total' => $total];
     }
 
@@ -287,7 +342,11 @@ class PedidoRepository
         $stmtHist->execute([$id]);
         $pedido['historial'] = $stmtHist->fetchAll();
 
-        return $pedido;
+        $pedidos = [$pedido];
+        $this->estadosDeCobro($pedidos);
+        $this->estadosDeCobro($pedidos[0]['items'], true);
+        $pedidos[0]['cuenta_corriente_activa'] = (new CuentaCorriente($this->db))->activa((int) $pedido['cliente_id']);
+        return $pedidos[0];
     }
 
     public function create(array $body, ?int $usuarioId): array
@@ -298,6 +357,12 @@ class PedidoRepository
         try {
             $numeroPedido = $this->generarNumeroPedido();
             $estadoInicial = !empty($body['estado']) ? (string) $body['estado'] : 'presupuesto';
+            $cuenta = new CuentaCorriente($this->db);
+            $clienteCuenta = (int) $body['cliente_id'];
+            if ($cuenta->disponible()) $cuenta->bloquearCliente($clienteCuenta);
+            if ($estadoInicial === 'cobrado' && $cuenta->activa($clienteCuenta)) {
+                throw new \DomainException('Registrá el cobro desde la cuenta corriente, después de crear el pedido.');
+            }
 
             $stmtPed = $this->db->prepare(
                 "INSERT INTO pedidos
@@ -320,6 +385,9 @@ class PedidoRepository
             (new PedidosTienda($this->db))->registrar($pedidoId, ($body['origen'] ?? '') === 'pos' ? 'pos' : 'manual');
 
             $items = $body['items'] ?? [];
+            if ($estadoInicial !== 'presupuesto' || ($body['origen'] ?? '') === 'pos') {
+                (new StockVenta($this->db))->validar($items, $pedidoId);
+            }
             foreach ($items as $item) {
                 $cantidad    = (float) ($item['cantidad']    ?? 1);
                 $precioUnit  = (float) ($item['precio_unit'] ?? 0);
@@ -432,6 +500,7 @@ class PedidoRepository
                  VALUES (?, ?, 'Pedido creado', ?, NOW())"
             )->execute([$pedidoId, $estadoInicial, $usuarioId]);
 
+            if ($estadoInicial === 'entregado') $cuenta->aplicarCredito($clienteCuenta);
             $this->db->commit();
 
             return $this->getPedidoBase($pedidoId);
@@ -442,6 +511,20 @@ class PedidoRepository
     }
 
     public function update(int $id, array $body): array
+    {
+        return $this->enCuenta($id, false, function (CuentaCorriente $cuenta, int $cliente) use ($id, $body) {
+            $actual = $this->getPedidoBase($id);
+            foreach (['cliente_id', 'descuento_pct', 'impuesto_pct'] as $campo) {
+                if (array_key_exists($campo, $body) && (float) $body[$campo] !== (float) ($actual[$campo] ?? 0)) {
+                    $cuenta->proteger($id);
+                    break;
+                }
+            }
+            return $this->updateInterno($id, $body);
+        });
+    }
+
+    private function updateInterno(int $id, array $body): array
     {
         $fields = [];
         $binds  = [];
@@ -477,21 +560,40 @@ class PedidoRepository
 
     public function delete(int $id, ?int $usuarioId = null): void
     {
-        $this->db->beginTransaction();
+        $this->enCuenta($id, false, function (CuentaCorriente $cuenta, int $cliente) use ($id, $usuarioId) {
+            $cuenta->proteger($id);
+            $this->deleteInterno($id, $usuarioId);
+        });
+    }
+
+    private function deleteInterno(int $id, ?int $usuarioId = null): void
+    {
+        $propia = !$this->db->inTransaction();
+        if ($propia) $this->db->beginTransaction();
         try {
+            $items = $this->db->prepare("SELECT id FROM pedido_items WHERE pedido_id = ? AND stock_descontado = 1");
+            $items->execute([$id]);
+            foreach ($items->fetchAll(PDO::FETCH_COLUMN) as $item) $this->procesarStockItem((int) $item, 'anulado');
             $this->db->prepare("DELETE FROM pedido_items WHERE pedido_id = ?")->execute([$id]);
             try {
                 $this->db->prepare("DELETE FROM pedido_historial WHERE pedido_id = ?")->execute([$id]);
             } catch (Throwable $e) {}
             $this->db->prepare("DELETE FROM pedidos WHERE id = ?")->execute([$id]);
-            $this->db->commit();
+            if ($propia) $this->db->commit();
         } catch (Throwable $e) {
-            $this->db->rollBack();
+            if ($propia) $this->db->rollBack();
             throw $e;
         }
     }
 
     public function updateItem(int $itemId, array $body, ?int $usuarioId = null): array
+    {
+        return $this->enCuenta($itemId, true, function (CuentaCorriente $cuenta, int $cliente) use ($itemId, $body, $usuarioId) {
+            return $this->updateItemInterno($itemId, $body, $usuarioId);
+        });
+    }
+
+    private function updateItemInterno(int $itemId, array $body, ?int $usuarioId = null): array
     {
         $stmt = $this->db->prepare("SELECT * FROM pedido_items WHERE id = ?");
         $stmt->execute([$itemId]);
@@ -502,9 +604,17 @@ class PedidoRepository
 
         $pedidoId = (int)$item['pedido_id'];
         $cantidad = array_key_exists('cantidad', $body) ? (float)$body['cantidad'] : (float)$item['cantidad'];
+        if ($cantidad !== (float) $item['cantidad'] && !empty($item['stock_descontado'])) {
+            throw new \DomainException('Revertí la entrega antes de cambiar la cantidad de un artículo ya descontado.');
+        }
         $precioUnit = array_key_exists('precio_unit', $body) ? (float)$body['precio_unit'] : (float)$item['precio_unit'];
         $descuentoPct = array_key_exists('descuento_pct', $body) ? (float)$body['descuento_pct'] : (float)($item['descuento_pct'] ?? 0);
         $subtotal = $cantidad * $precioUnit * (1 - $descuentoPct / 100);
+
+        if ($cantidad !== (float) $item['cantidad'] || $precioUnit !== (float) $item['precio_unit']
+            || $descuentoPct !== (float) ($item['descuento_pct'] ?? 0)) {
+            (new CuentaCorriente($this->db))->proteger($pedidoId, $itemId);
+        }
 
         $costoUnit = array_key_exists('costo_unitario', $body)
             ? ($body['costo_unitario'] !== null && $body['costo_unitario'] !== '' ? (float)$body['costo_unitario'] : null)
@@ -538,6 +648,9 @@ class PedidoRepository
             $itemId
         ]);
 
+        if ($cantidad !== (float) $item['cantidad'] && !in_array($item['estado'], ['presupuesto', 'anulado'], true)) {
+            (new StockVenta($this->db))->pedido($pedidoId);
+        }
         $this->recalcularTotales($pedidoId);
         $this->sincronizarEstadoPedido($pedidoId, $usuarioId);
 
@@ -551,6 +664,14 @@ class PedidoRepository
 
     public function deleteItem(int $itemId, ?int $usuarioId = null): void
     {
+        $this->enCuenta($itemId, true, function (CuentaCorriente $cuenta, int $cliente) use ($itemId, $usuarioId) {
+            $cuenta->proteger(0, $itemId);
+            $this->deleteItemInterno($itemId, $usuarioId);
+        });
+    }
+
+    private function deleteItemInterno(int $itemId, ?int $usuarioId = null): void
+    {
         $stmt = $this->db->prepare("SELECT * FROM pedido_items WHERE id = ?");
         $stmt->execute([$itemId]);
         $item = $stmt->fetch();
@@ -559,7 +680,7 @@ class PedidoRepository
         $pedidoId = (int)$item['pedido_id'];
 
         if (!empty($item['stock_descontado']) && !empty($item['producto_id'])) {
-            $this->restaurarStockItem((int)$item['producto_id'], (float)$item['cantidad']);
+            $this->procesarStockItem($itemId, 'anulado');
         }
 
         $this->db->prepare("DELETE FROM pedido_items WHERE id = ?")->execute([$itemId]);
@@ -570,10 +691,23 @@ class PedidoRepository
 
     public function addItem(int $pedidoId, array $body, ?int $usuarioId): array
     {
+        return $this->enCuenta($pedidoId, false, function (CuentaCorriente $cuenta, int $cliente) use ($pedidoId, $body, $usuarioId) {
+            return $this->addItemInterno($pedidoId, $body, $usuarioId);
+        });
+    }
+
+    private function addItemInterno(int $pedidoId, array $body, ?int $usuarioId): array
+    {
         $cantidad     = (float) ($body['cantidad']     ?? 1);
         $precioUnit   = (float) ($body['precio_unit']  ?? 0);
         $descuentoPct = (float) ($body['descuento_pct'] ?? 0);
         $productoId   = !empty($body['producto_id']) ? (int) $body['producto_id'] : null;
+
+        $estadoItem = 'presupuesto';
+        if ($productoId && in_array($this->findEstado($pedidoId), ['aprobado', 'en_produccion', 'terminado', 'entregado', 'cobrado'], true)) {
+            $esReventa = (new StockVenta($this->db))->validar([['producto_id' => $productoId, 'cantidad' => $cantidad]], $pedidoId);
+            if ($esReventa) $estadoItem = 'aprobado';
+        }
 
         if ($precioUnit <= 0 && $productoId) {
             $stmtProd = $this->db->prepare("SELECT precio_venta, precio_mayorista FROM productos WHERE id = ?");
@@ -622,9 +756,11 @@ class PedidoRepository
             $subtotal,
             $body['notas'] ?? null,
             $archivoUrl,
+            $estadoItem,
         ]);
 
         $itemId = (int) $this->db->lastInsertId();
+        if ($estadoItem === 'aprobado') (new StockVenta($this->db))->pedido($pedidoId);
         $this->recalcularTotales($pedidoId);
         $this->sincronizarEstadoPedido($pedidoId, $usuarioId);
 
@@ -639,16 +775,29 @@ class PedidoRepository
 
     public function cambiarEstado(int $id, string $nuevoEstado, ?string $nota, ?int $usuarioId): array
     {
+        return $this->enCuenta($id, false, function (CuentaCorriente $cuenta, int $cliente) use ($id, $nuevoEstado, $nota, $usuarioId) {
+            return $this->cambiarEstadoInterno($id, $nuevoEstado, $nota, $usuarioId, $cuenta, $cliente);
+        });
+    }
+
+    private function cambiarEstadoInterno(int $id, string $nuevoEstado, ?string $nota, ?int $usuarioId, CuentaCorriente $cuenta, int $cliente): array
+    {
         $stmt = $this->db->prepare("SELECT id, estado, cliente_id, total FROM pedidos WHERE id = ?");
         $stmt->execute([$id]);
         $pedido = $stmt->fetch();
+        $activa = $cuenta->activa($cliente);
+        if ($activa && $nuevoEstado === 'cobrado') {
+            throw new \DomainException('Registrá el cobro desde la cuenta corriente del cliente.');
+        }
+        if ($activa && in_array($nuevoEstado, ['presupuesto', 'anulado'], true)) $cuenta->proteger($id);
 
-        $this->db->beginTransaction();
+        $propia = !$this->db->inTransaction();
+        if ($propia) $this->db->beginTransaction();
 
         try {
             $this->db->prepare(
                 "UPDATE pedidos SET estado = ?, updated_at = NOW()
-                 " . ($nuevoEstado === 'entregado' ? ", fecha_entrega_real = NOW()" : "") . "
+                 " . ($nuevoEstado === 'entregado' ? ", fecha_entrega_real = COALESCE(fecha_entrega_real, NOW())" : "") . "
                  WHERE id = ?"
             )->execute([$nuevoEstado, $id]);
 
@@ -664,14 +813,24 @@ class PedidoRepository
                 $usuarioId,
             ]);
 
+            if (!in_array($nuevoEstado, ['presupuesto', 'anulado'], true)) {
+                (new StockVenta($this->db))->pedido($id);
+            }
+
             // Sync all active items to the new state
             $stmtItems = $this->db->prepare("SELECT id, estado FROM pedido_items WHERE pedido_id = ? AND estado != 'anulado'");
             $stmtItems->execute([$id]);
             $items = $stmtItems->fetchAll();
 
             foreach ($items as $item) {
-                // Skip if item is already in the target state
+                // Legacy paid lines retain their paid state.
+                if ($activa && $item['estado'] === 'cobrado') {
+                    if ($nuevoEstado === 'anulado') throw new \DomainException('El pedido contiene artículos cobrados antes de la apertura.');
+                    continue;
+                }
                 if ($item['estado'] !== $nuevoEstado) {
+                    if ($activa && $nuevoEstado === 'entregado') $cuenta->registrarEntrega((int) $item['id']);
+                    if ($activa && $item['estado'] === 'entregado') $cuenta->borrarEntrega((int) $item['id']);
                     $this->procesarStockItem((int)$item['id'], $nuevoEstado);
                     $this->db->prepare("UPDATE pedido_items SET estado = ? WHERE id = ?")->execute([$nuevoEstado, $item['id']]);
                 }
@@ -695,10 +854,11 @@ class PedidoRepository
                 )->execute([$pedido['total'], $pedido['cliente_id']]);
             }
 
-            $this->db->commit();
+            if ($activa && $nuevoEstado === 'entregado') $cuenta->aplicarCredito($cliente);
+            if ($propia) $this->db->commit();
             return $this->getPedidoBase($id);
         } catch (\Throwable $e) {
-            $this->db->rollBack();
+            if ($propia) $this->db->rollBack();
             throw $e;
         }
     }
@@ -766,20 +926,41 @@ class PedidoRepository
         $stmt->execute($binds);
         $items = $stmt->fetchAll();
 
+        $this->estadosDeCobro($items, true);
         return ['data' => $items, 'total' => $total];
     }
 
     public function cambiarEstadoItem(int $itemId, string $nuevoEstado, ?int $usuarioId): void
     {
-        $stmt = $this->db->prepare("SELECT id, pedido_id FROM pedido_items WHERE id = ?");
+        $this->enCuenta($itemId, true, function (CuentaCorriente $cuenta, int $cliente) use ($itemId, $nuevoEstado, $usuarioId) {
+            $this->cambiarEstadoItemInterno($itemId, $nuevoEstado, $usuarioId, $cuenta, $cliente);
+        });
+    }
+
+    private function cambiarEstadoItemInterno(int $itemId, string $nuevoEstado, ?int $usuarioId, CuentaCorriente $cuenta, int $cliente): void
+    {
+        $stmt = $this->db->prepare("SELECT id, pedido_id, estado FROM pedido_items WHERE id = ?");
         $stmt->execute([$itemId]);
         $item = $stmt->fetch();
 
-        // Process stock FIRST based on new state, then update DB. Wait, if we process first we update state inside. Let's do it after we update state or just pass the new state. We pass the new state.
-        $this->procesarStockItem($itemId, $nuevoEstado);
+        if (!$item) throw new \DomainException('El artículo no existe.');
+        $activa = $cuenta->activa($cliente);
+        if ($activa) {
+            if ($nuevoEstado === 'cobrado' || ($item['estado'] === 'cobrado' && $nuevoEstado !== 'cobrado')) {
+                throw new \DomainException('Los cobros se gestionan desde la cuenta corriente del cliente.');
+            }
+            if (in_array($nuevoEstado, ['presupuesto', 'anulado'], true)) $cuenta->proteger((int) $item['pedido_id'], $itemId);
+            if ($nuevoEstado === 'entregado' && $item['estado'] !== 'entregado') $cuenta->registrarEntrega($itemId);
+            if ($nuevoEstado !== 'entregado' && $item['estado'] === 'entregado') $cuenta->borrarEntrega($itemId);
+        }
 
+        if (!in_array($nuevoEstado, ['presupuesto', 'anulado'], true)) {
+            (new StockVenta($this->db))->pedido((int) $item['pedido_id']);
+        }
+        $this->procesarStockItem($itemId, $nuevoEstado);
         $this->db->prepare("UPDATE pedido_items SET estado = ? WHERE id = ?")->execute([$nuevoEstado, $itemId]);
-        $this->sincronizarEstadoPedido((int)$item['pedido_id'], $usuarioId);
+        $this->sincronizarEstadoPedido((int) $item['pedido_id'], $usuarioId);
+        if ($activa && $nuevoEstado === 'entregado') $cuenta->aplicarCredito($cliente);
     }
 
     public function getPedidoBase(int $id): ?array
@@ -820,7 +1001,7 @@ class PedidoRepository
             $productoId = $item['producto_id'];
             if (!$productoId) continue;
 
-            $stmtProd = $this->db->prepare("SELECT nombre, stock_actual FROM productos WHERE id = ?");
+            $stmtProd = $this->db->prepare("SELECT nombre, stock_actual, tipo FROM productos WHERE id = ?");
             $stmtProd->execute([$productoId]);
             $producto = $stmtProd->fetch();
             if (!$producto) continue;
@@ -868,7 +1049,9 @@ class PedidoRepository
                         'tipo' => 'producto_terminado',
                         'nombre' => $producto['nombre'],
                         'cantidad' => $faltante,
-                        'accion' => 'Descontar (Stock quedará negativo)'
+                            'accion' => $producto['tipo'] === 'comprado'
+                                ? 'Stock de reventa insuficiente para entregar'
+                                : 'Cubrir con impresión a pedido'
                     ];
                 }
             }
@@ -907,20 +1090,33 @@ class PedidoRepository
         }
 
         if ($debeEstarDescontado && !$estaDescontado) {
-            $this->aplicarAutoConsumoItem($item['producto_id'], (float)$item['cantidad']);
+            $stock = new StockVenta($this->db);
+            $stock->movimiento($itemId, (int) $item['producto_id'], 0.0, 'venta');
+            $this->aplicarAutoConsumoItem($itemId, (int) $item['producto_id'], (float) $item['cantidad'], $stock);
             $this->db->prepare("UPDATE pedido_items SET stock_descontado = 1 WHERE id = ?")->execute([$itemId]);
         } elseif (!$debeEstarDescontado && $estaDescontado) {
-            $this->restaurarStockItem($item['producto_id'], (float)$item['cantidad']);
+            if (!(new StockVenta($this->db))->revertir($itemId)) {
+                $this->restaurarStockItem((int) $item['producto_id'], (float) $item['cantidad']);
+            }
             $this->db->prepare("UPDATE pedido_items SET stock_descontado = 0 WHERE id = ?")->execute([$itemId]);
         }
     }
 
-    private function aplicarAutoConsumoItem(int $productoId, float $cantidad): void
+    private function aplicarAutoConsumoItem(int $itemId, int $productoId, float $cantidad, StockVenta $stock, array $padres = []): void
     {
         $stmtProd = $this->db->prepare("SELECT id, nombre, stock_actual, piezas, tipo FROM productos WHERE id = ? FOR UPDATE");
         $stmtProd->execute([$productoId]);
         $producto = $stmtProd->fetch();
         if (!$producto) return;
+
+        if (isset($padres[$productoId])) throw new \DomainException('Hay un kit que se incluye a sí mismo.');
+        if ($producto['tipo'] === 'comprado') {
+            if ((float) $producto['stock_actual'] < $cantidad) {
+                throw new \DomainException('Stock insuficiente para ' . $producto['nombre'] . '.');
+            }
+            $stock->movimiento($itemId, $productoId, -$cantidad, 'venta');
+            return;
+        }
 
         // Comprobar si el producto es un Kit o Combo con artículos componentes
         $piezas = !empty($producto['piezas']) ? (is_string($producto['piezas']) ? json_decode($producto['piezas'], true) : $producto['piezas']) : [];
@@ -932,7 +1128,7 @@ class PedidoRepository
                     $compProdId = (int)$comp['producto_id'];
                     $compQty = (float)($comp['cantidad'] ?? 1) * $cantidad;
                     // Descontar automáticamente el stock del producto componente
-                    $this->aplicarAutoConsumoItem($compProdId, $compQty);
+                    $this->aplicarAutoConsumoItem($itemId, $compProdId, $compQty, $stock, $padres + [$productoId => true]);
                 }
             }
         }
@@ -943,15 +1139,13 @@ class PedidoRepository
 
         // Lógica estándar para producto unitario
         if ($producto['stock_actual'] >= $cantidad) {
-            $this->db->prepare("UPDATE productos SET stock_actual = stock_actual - ?, updated_at = NOW() WHERE id = ?")->execute([$cantidad, $productoId]);
-            $this->db->prepare("INSERT INTO movimientos_stock (producto_id, cantidad, tipo_movimiento, notas) VALUES (?, ?, 'venta', 'Descuento por entrega de pedido')")->execute([$productoId, -$cantidad]);
+            $stock->movimiento($itemId, $productoId, -$cantidad, 'venta');
         } else {
             $stockDisponible = max(0, $producto['stock_actual']);
             $faltante = $cantidad - $stockDisponible;
 
             if ($stockDisponible > 0) {
-                $this->db->prepare("UPDATE productos SET stock_actual = 0, updated_at = NOW() WHERE id = ?")->execute([$productoId]);
-                $this->db->prepare("INSERT INTO movimientos_stock (producto_id, cantidad, tipo_movimiento, notas) VALUES (?, ?, 'venta', 'Descuento por entrega de pedido')")->execute([$productoId, -$stockDisponible]);
+                $stock->movimiento($itemId, $productoId, -$stockDisponible, 'venta');
             }
 
             $stmtReceta = $this->db->prepare("SELECT insumo_id, cantidad FROM producto_recetas WHERE producto_id = ?");
@@ -961,12 +1155,13 @@ class PedidoRepository
             if (!empty($receta)) {
                 foreach ($receta as $insumo) {
                     $cantidadADescontar = $insumo['cantidad'] * $faltante;
-                    $this->db->prepare("UPDATE productos SET stock_actual = stock_actual - ?, updated_at = NOW() WHERE id = ?")->execute([$cantidadADescontar, $insumo['insumo_id']]);
-                    $this->db->prepare("INSERT INTO movimientos_stock (producto_id, cantidad, tipo_movimiento, notas) VALUES (?, ?, 'produccion', 'Descuento por ensamble automático')")->execute([$insumo['insumo_id'], -$cantidadADescontar]);
+                    $disponible = $this->db->prepare('SELECT stock_actual FROM productos WHERE id = ? FOR UPDATE');
+                    $disponible->execute([$insumo['insumo_id']]);
+                    if ((float) $disponible->fetchColumn() < $cantidadADescontar) {
+                        throw new \DomainException('Faltan insumos para registrar el ensamble de ' . $producto['nombre'] . '.');
+                    }
+                    $stock->movimiento($itemId, (int) $insumo['insumo_id'], -$cantidadADescontar, 'produccion');
                 }
-            } else {
-                $this->db->prepare("UPDATE productos SET stock_actual = stock_actual - ?, updated_at = NOW() WHERE id = ?")->execute([$faltante, $productoId]);
-                $this->db->prepare("INSERT INTO movimientos_stock (producto_id, cantidad, tipo_movimiento, notas) VALUES (?, ?, 'venta', 'Descuento por entrega (stock negativo)')")->execute([$productoId, -$faltante]);
             }
         }
     }

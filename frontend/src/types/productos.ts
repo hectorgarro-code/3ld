@@ -1,4 +1,4 @@
-export type ProductoTipo = 'impresion_3d' | 'ceramica' | 'juguete_educativo' | 'accesorio'
+export type ProductoTipo = 'impresion_3d' | 'ceramica' | 'juguete_educativo' | 'accesorio' | 'comprado' | 'fabricado' | 'compuesto'
 
 export interface Categoria {
   id: number

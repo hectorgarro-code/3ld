@@ -7,6 +7,7 @@ class ComboFixtureDb extends PDO
 {
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
+        $query = preg_replace('/DATE_SUB\(NOW\(\), INTERVAL (\d+) MINUTE\)/', "datetime(NOW(), '-$1 minutes')", $query);
         return parent::prepare(str_replace(' FOR UPDATE', '', $query), $options);
     }
 }
@@ -25,8 +26,10 @@ $db->sqliteCreateFunction('NOW', fn() => '2026-11-19', 0);
 $db->exec('CREATE TABLE productos(id INTEGER, nombre TEXT, stock_actual REAL, piezas TEXT, tipo TEXT, updated_at TEXT,
     activo INTEGER DEFAULT 1, es_tienda INTEGER DEFAULT 1, es_vendible INTEGER DEFAULT 1,
     precio_venta REAL DEFAULT 10000, precio_oferta REAL DEFAULT 8000, imagen_url TEXT);
-    CREATE TABLE pedido_items(id INTEGER, pedido_id INTEGER, producto_id INTEGER, cantidad REAL, stock_descontado INTEGER);
-    CREATE TABLE movimientos_stock(producto_id INTEGER, cantidad REAL, tipo_movimiento TEXT, notas TEXT);
+    CREATE TABLE pedido_items(id INTEGER, pedido_id INTEGER, producto_id INTEGER, cantidad REAL, stock_descontado INTEGER, estado TEXT DEFAULT "aprobado");
+    CREATE TABLE pedidos(id INTEGER, estado TEXT, mercadopago_status TEXT, created_at TEXT);
+    CREATE TABLE pedido_origen(pedido_id INTEGER, origen TEXT, stock_pendiente INTEGER);
+    CREATE TABLE movimientos_stock(producto_id INTEGER, cantidad REAL, tipo_movimiento TEXT, referencia_id INTEGER, notas TEXT);
     CREATE TABLE producto_recetas(producto_id INTEGER, insumo_id INTEGER, cantidad REAL);');
 $insert = $db->prepare('INSERT INTO productos(id,nombre,stock_actual,piezas,tipo,imagen_url) VALUES(?,?,?,?,?,?)');
 $insert->execute([1,'Pieza A',8,null,'impresion_3d',null]);
@@ -58,6 +61,38 @@ verifyCombo($stock() === '4,5,0', 'Cobro repetido no duplica el descuento');
 $repo->procesarStockItem(1,'anulado');
 $repo->procesarStockItem(1,'anulado');
 verifyCombo($stock() === '8,7,0', 'Anular restaura exactamente los componentes una sola vez');
+
+$insert->execute([4,'Impresión por pedido',2,null,'impresion_3d',null]);
+$insert->execute([5,'Reventa',2,null,'comprado',null]);
+$db->exec('INSERT INTO pedido_items(id, producto_id, cantidad, stock_descontado) VALUES(2,4,5,0),(3,5,3,0)');
+$repo->procesarStockItem(2,'entregado');
+verifyCombo($stock() === '8,7,0,0,2', 'Impresión consume hasta el disponible físico y no crea stock negativo');
+$repo->procesarStockItem(2,'anulado');
+verifyCombo($stock() === '8,7,0,2,2', 'Anular una impresión mixta devuelve únicamente las unidades físicas descontadas');
+try {
+    $repo->procesarStockItem(3,'entregado');
+    throw new RuntimeException('Se pudo entregar una reventa sin stock suficiente');
+} catch (DomainException $error) {
+    verifyCombo($stock() === '8,7,0,2,2', 'Una reventa insuficiente rechaza la entrega y conserva el disponible');
+}
+$db->exec('UPDATE pedido_items SET cantidad = 2 WHERE id = 3');
+$repo->procesarStockItem(3,'entregado');
+verifyCombo($stock() === '8,7,0,2,0', 'Una reventa con stock se entrega y consume todas sus unidades');
+
+$insert->execute([6,'Kit de reventa',0,json_encode([['producto_id'=>5,'cantidad'=>2]]),'compuesto',null]);
+$db->exec("UPDATE productos SET stock_actual = 3 WHERE id = 5;
+    INSERT INTO pedidos VALUES (10,'aprobado',NULL,'2026-11-19');
+    INSERT INTO pedido_items (id,pedido_id,producto_id,cantidad,stock_descontado) VALUES (10,10,6,1,0)");
+$venta = new App\Services\StockVenta($db);
+verifyCombo($venta->validar([['producto_id'=>5,'cantidad'=>1]]), 'Un pedido aprobado de un kit reserva dos unidades del componente de reventa');
+try {
+    $venta->validar([['producto_id'=>5,'cantidad'=>2]]);
+    throw new RuntimeException('Se pudo vender stock reservado');
+} catch (DomainException $error) {
+    verifyCombo(str_contains($error->getMessage(), 'Disponible: 1'), 'Se rechaza la venta de unidades de reventa ya reservadas');
+}
+$db->exec("UPDATE pedidos SET estado = 'anulado' WHERE id = 10");
+verifyCombo($venta->validar([['producto_id'=>5,'cantidad'=>3]]), 'Anular el pedido libera su reserva de reventa');
 
 $controller = new App\Controllers\TiendaController(new App\Repositories\TiendaRepository($db));
 $html = (string)$controller->compartirProducto(new Slim\Psr7\Response(), 3)->getBody();

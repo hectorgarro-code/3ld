@@ -1,3 +1,4 @@
+import { EstadoCobranza } from './EstadoCobranza'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useCambiarEstadoItem, useCambiarEstadoItemsBulk, useAnularPedido } from '@/hooks/usePedidos'
@@ -165,7 +166,9 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
               <option value="" disabled>
                 {cambiarEstadoBulk.isPending ? 'Actualizando...' : 'Seleccionar nuevo estado...'}
               </option>
-              {Object.entries(estadoLabels).map(([val, label]) => (
+              {Object.entries(estadoLabels).filter(([estado]) =>
+                estado !== 'cobrado' || !items.some(item => selectedIds.includes(item.id) && item.cobranza)
+              ).map(([val, label]) => (
                 <option key={val} value={val} className="bg-slate-900 text-white">
                   {label}
                 </option>
@@ -311,7 +314,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                           estadoColors[item.estado || 'presupuesto']
                         )}
                       >
-                        {Object.entries(estadoLabels).map(([val, label]) => (
+                        {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || !item.cobranza || item.estado === 'cobrado').map(([val, label]) => (
                           <option key={val} value={val} className="bg-slate-50/50 text-slate-800">
                             {label}
                           </option>
@@ -324,6 +327,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                     )}>
                       {estadoLabels[item.estado || 'presupuesto'] || item.estado}
                     </span>
+                    <EstadoCobranza cobranza={item.cobranza} />
                   </td>
                   <td className="px-4 py-3 text-right print:hidden" onClick={e => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1.5">

@@ -62,7 +62,7 @@ final class PedidosTienda
     public function checkout(string $key): ?array
     {
         $stmt = $this->db->prepare('SELECT p.id, p.numero_pedido, p.estado, p.mercadopago_status, p.mercadopago_preference_id,
-            o.checkout_hash, o.pago_url FROM pedido_origen o JOIN pedidos p ON p.id = o.pedido_id WHERE o.checkout_key = ?');
+            o.checkout_hash, o.pago_url, UNIX_TIMESTAMP(p.created_at) AS inicio_checkout FROM pedido_origen o JOIN pedidos p ON p.id = o.pedido_id WHERE o.checkout_key = ?');
         $stmt->execute([$key]);
         return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
     }
@@ -192,6 +192,7 @@ final class PedidosTienda
 
     private function actualizarInventario(int $id): void
     {
+        (new StockVenta($this->db))->pedido($id);
         $items = $this->db->prepare("SELECT id FROM pedido_items WHERE pedido_id = ? AND estado <> 'anulado'");
         $items->execute([$id]);
         $repository = new PedidoRepository($this->db);

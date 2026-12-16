@@ -13,10 +13,13 @@ use PDO;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use App\Services\MetaCapiService;
+use App\Services\StockVenta;
 use Throwable;
 
 class MercadoPagoController
 {
+    private const ESTADOS_CON_PAGO = ['approved', 'pending', 'in_process', 'authorized', 'refunded', 'charged_back', 'in_mediation'];
+
     private PDO $db;
     private string $configFile;
     private ?MetaCapiService $metaCapiService;
@@ -292,7 +295,22 @@ class MercadoPagoController
             if (($existing['estado'] ?? '') === 'anulado') {
                 return Response::error('Este pedido fue anulado. Consultanos antes de pagar.', 409);
             }
+            $solicitudStock = array_map(static fn(array $item): array => [
+                'producto_id' => $item['prod_id'], 'cantidad' => $item['quantity'],
+            ], $validatedItems);
+            $stock = new StockVenta($this->db);
+            $this->db->beginTransaction();
+            $esReventa = !in_array($existing['mercadopago_status'] ?? null, self::ESTADOS_CON_PAGO, true)
+                && $stock->validar($solicitudStock, (int) ($existing['id'] ?? 0));
+            $inicio = (int) $this->db->query('SELECT UNIX_TIMESTAMP()')->fetchColumn();
+            if ($existing) $inicio = (int) $existing['inicio_checkout'];
+            $vencimiento = $inicio + StockVenta::VIGENCIA_CHECKOUT * 60;
+            if ($esReventa && time() >= $vencimiento) {
+                $this->db->rollBack();
+                return Response::error('Venció la reserva de stock. Confirmá el carrito para iniciar un pago nuevo.', 409, ['code' => 'reserva_vencida']);
+            }
             if ($existing && !empty($existing['pago_url'])) {
+                $this->db->commit();
                 return $this->checkoutResponse(
                     (int) $existing['id'], $existing['numero_pedido'], $existing['mercadopago_preference_id'],
                     $existing['pago_url'], $existing['mercadopago_status']
@@ -301,8 +319,8 @@ class MercadoPagoController
             if ($existing) {
                 $pedidoId = (int) $existing['id'];
                 $numeroPedido = $existing['numero_pedido'];
+                $this->db->commit();
             } else {
-                $this->db->beginTransaction();
                 $clienteId = null;
                 if (!empty($emailComprador)) {
                     $stmtC = $this->db->prepare("SELECT id FROM clientes WHERE email = ? AND activo = 1 LIMIT 1");
@@ -446,6 +464,12 @@ class MercadoPagoController
                 'notification_url'    => "https://3ld.com.ar/api/v1/mercadopago/webhook",
             ];
 
+            if ($esReventa) {
+                $preferenceData['expires'] = true;
+                $preferenceData['expiration_date_from'] = gmdate('c', $inicio);
+                $preferenceData['expiration_date_to'] = gmdate('c', $vencimiento);
+                $preferenceData['date_of_expiration'] = gmdate('c', $vencimiento);
+            }
             if (empty($cfg['sandbox'])) {
                 $preferenceData['auto_return'] = 'approved';
             }
@@ -472,6 +496,9 @@ class MercadoPagoController
 
             error_log('3LD: Mercado Pago no creó la preferencia (HTTP ' . $httpCode . ') para pedido ' . $pedidoId);
             return Response::error('No se pudo abrir Mercado Pago. Podés reintentar con el mismo pedido.', 502);
+        } catch (\DomainException $e) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            return Response::error($e->getMessage(), 409);
         } catch (Throwable $e) {
             if ($this->db->inTransaction()) $this->db->rollBack();
             error_log('3LD: no se pudo preparar el checkout de Mercado Pago.');
@@ -502,7 +529,7 @@ class MercadoPagoController
 
     private function checkoutResponse(int $id, string $numero, string $preference, string $url, ?string $status): ResponseInterface
     {
-        $hasPayment = in_array($status, ['approved', 'pending', 'in_process', 'authorized', 'refunded', 'charged_back', 'in_mediation'], true);
+        $hasPayment = in_array($status, self::ESTADOS_CON_PAGO, true);
         return Response::success([
             'preference_id' => $preference,
             'init_point' => $hasPayment ? null : $url,

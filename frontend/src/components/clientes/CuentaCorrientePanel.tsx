@@ -1,0 +1,277 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useSearchParams } from 'react-router-dom'
+import api from '@/lib/api'
+import { formatARS } from '@/lib/cost-calculator'
+
+type Linea = { id: number; pedido_id: number; numero_pedido: string; descripcion: string; estado: string; fecha: string; importe: number; aplicado: number; saldo: number }
+type Imputacion = { item_id: number; pedido_id: number; numero_pedido: string | null; importe: number }
+type Cobro = { id: number; fecha: string; importe: number; medio: string; referencia: string | null; sin_imputar: number; revertido: string | null; motivo_reversion: string | null; imputaciones: Imputacion[] }
+type Cuenta = { activa: boolean; lineas: Linea[]; cobros: Cobro[]; saldo_entregado: number; saldo_por_entregar: number; a_favor: number }
+type Preview = { aplicaciones: Record<string, number>; a_favor: number; confirmacion: string }
+type Modo = 'automatico' | 'pedido' | 'articulo' | 'favor'
+
+const medios = { efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta', mercado_pago: 'Mercado Pago', otro: 'Otro' }
+const pesos = (centavos: number) => formatARS(centavos / 100)
+const centavos = (input: string) => Math.round(Number(input) * 100)
+const inputClass = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm'
+const buttonClass = 'rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white disabled:opacity-50'
+const secondaryClass = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50'
+
+function fechaLocal() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+}
+
+function errorMessage(error: unknown) {
+  return (error as { response?: { data?: { message?: string } } }).response?.data?.message ?? 'No se pudo completar la operación. Volvé a intentar.'
+}
+
+export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
+  const endpoint = '/clientes/' + clienteId + '/cuenta-corriente'
+  const queryClient = useQueryClient()
+  const [params] = useSearchParams()
+  const pedidoInicial = params.get('cobrarPedido') ?? ''
+  const itemInicial = params.get('cobrarItem') ?? ''
+  const { data, isPending, isError, refetch } = useQuery({
+    queryKey: ['cuenta-corriente', clienteId],
+    queryFn: async () => (await api.get<{ data: Cuenta }>(endpoint)).data.data,
+  })
+  const [saldos, setSaldos] = useState<Record<number, string>>({})
+  const [revisada, setRevisada] = useState(false)
+  const [mostrarCobro, setMostrarCobro] = useState(Boolean(pedidoInicial || itemInicial))
+  const [modo, setModo] = useState<Modo>(itemInicial ? 'articulo' : pedidoInicial ? 'pedido' : 'automatico')
+  const [pedido, setPedido] = useState(pedidoInicial)
+  const [item, setItem] = useState(itemInicial)
+  const [importe, setImporte] = useState('')
+  const [directo, setDirecto] = useState('')
+  const [fecha, setFecha] = useState(fechaLocal)
+  const [medio, setMedio] = useState<keyof typeof medios>('transferencia')
+  const [referencia, setReferencia] = useState('')
+  const [restoAutomatico, setRestoAutomatico] = useState(false)
+  const [preview, setPreview] = useState<Preview>()
+  const payload = useRef<Record<string, unknown>>({})
+  const [reversion, setReversion] = useState<number>()
+  const [motivo, setMotivo] = useState('')
+  const [ocupado, setOcupado] = useState(false)
+  const [mensaje, setMensaje] = useState('')
+  const [error, setError] = useState('')
+  const section = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!isPending && window.location.hash === '#cuenta-corriente') section.current?.scrollIntoView({ block: 'start' })
+  }, [isPending, pedidoInicial, itemInicial])
+
+  async function operar(action: () => Promise<void>) {
+    setOcupado(true)
+    setError('')
+    setMensaje('')
+    try {
+      await action()
+    } catch (failure) {
+      setError(errorMessage(failure))
+      await refetch()
+    } finally {
+      setOcupado(false)
+    }
+  }
+
+  async function actualizar(mensaje: string) {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['cuenta-corriente', clienteId] }),
+      queryClient.invalidateQueries({ queryKey: ['pedidos'] }),
+      queryClient.invalidateQueries({ queryKey: ['pedido_items'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+    ])
+    setMensaje(mensaje)
+  }
+
+  const pendientes = data?.lineas.filter(linea => linea.saldo > 0) ?? []
+  const entregados = pendientes.filter(linea => linea.estado === 'entregado')
+  const pedidos = new Map(pendientes.map(linea => [String(linea.pedido_id), linea.numero_pedido]))
+  const destino = pendientes.filter(linea => modo === 'pedido' ? String(linea.pedido_id) === pedido : String(linea.id) === item)
+  const saldoDestino = destino.reduce((total, linea) => total + linea.saldo, 0)
+  const modalidadDirecta = modo === 'pedido' || modo === 'articulo'
+  const lineas = new Map(data?.lineas.map(linea => [String(linea.id), linea]))
+
+  function abrir(event: FormEvent) {
+    event.preventDefault()
+    void operar(async () => {
+      await api.post(endpoint + '/apertura', {
+        saldos: Object.fromEntries(entregados.map(linea => [linea.id, {
+          original: linea.saldo,
+          saldo: centavos(saldos[linea.id] ?? String(linea.saldo / 100)),
+        }])),
+      })
+      await actualizar('Cuenta corriente activada.')
+    })
+  }
+
+  function preparar(event: FormEvent) {
+    event.preventDefault()
+    const total = centavos(importe)
+    let restante = directo === '' ? Math.min(total, saldoDestino) : centavos(directo)
+    if (modalidadDirecta && (restante <= 0 || restante > total || restante > saldoDestino || !destino.length)) {
+      setError('Elegí un destino con saldo e indicá un importe que no lo supere.')
+      return
+    }
+    const directas: Record<number, number> = {}
+    if (modalidadDirecta) {
+      for (const linea of destino) {
+        if (restante === 0) break
+        const parte = Math.min(restante, linea.saldo)
+        directas[linea.id] = parte
+        restante -= parte
+      }
+    }
+    const body = {
+      clave: crypto.randomUUID(), importe: total, fecha, medio, referencia, directas,
+      automatico: modo === 'automatico' || (modalidadDirecta && restoAutomatico),
+    }
+    void operar(async () => {
+      const { data } = await api.post<{ data: Preview }>(endpoint + '/cobros', { ...body, preview: true })
+      payload.current = body
+      setPreview(data.data)
+    })
+  }
+
+  function confirmar() {
+    void operar(async () => {
+      await api.post(endpoint + '/cobros', { ...payload.current, confirmacion: preview?.confirmacion })
+      setPreview(undefined)
+      setImporte('')
+      setDirecto('')
+      setReferencia('')
+      setMostrarCobro(false)
+      await actualizar('Cobro registrado.')
+    })
+  }
+
+  return (
+    <section ref={section} id="cuenta-corriente" className="scroll-mt-6 space-y-4 rounded-2xl border border-slate-100 bg-white p-4 card-shadow">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-lg font-black text-slate-800">Cuenta corriente</h3>
+        {data?.activa && <button type="button" className={buttonClass} onClick={() => { setMostrarCobro(!mostrarCobro); setPreview(undefined) }} disabled={ocupado}>
+          {mostrarCobro ? 'Cerrar cobro' : 'Registrar cobro'}
+        </button>}
+      </div>
+      {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+      {mensaje && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{mensaje}</p>}
+      {isPending && <p className="text-sm text-slate-500">Cargando cuenta corriente…</p>}
+      {isError && <button type="button" className={secondaryClass} onClick={() => void refetch()}>Reintentar carga de la cuenta</button>}
+      {data && <>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {[
+            ['Entregado por cobrar', data.saldo_entregado],
+            ['Pendiente en pedidos por entregar', data.saldo_por_entregar],
+            ['Saldo a favor', data.a_favor],
+          ].map(([label, amount]) => <div key={label} className="rounded-xl bg-slate-50 p-3">
+            <p className="text-xs font-semibold text-slate-600">{label}</p><p className="text-lg font-black text-slate-900">{pesos(Number(amount))}</p>
+          </div>)}
+        </div>
+
+        {!data.activa && <form className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4" onSubmit={abrir}>
+          <h4 className="font-bold text-slate-800">Revisar saldo inicial</h4>
+          <p className="text-sm text-slate-700">Confirmá cuánto queda por cobrar de cada artículo ya entregado. Las marcas históricas de cobro se conservan.</p>
+          {entregados.length === 0 && <p className="text-sm text-slate-700">El cliente no tiene artículos entregados pendientes de revisar.</p>}
+          {entregados.map(linea => <label key={linea.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>{linea.numero_pedido} · {linea.descripcion} <small>({pesos(linea.saldo)})</small></span>
+            <input aria-label={'Saldo inicial de ' + linea.numero_pedido + ' ' + linea.descripcion} className={inputClass + ' max-w-36'} type="number" step="0.01" min="0" max={linea.saldo / 100} required
+              value={saldos[linea.id] ?? String(linea.saldo / 100)} onChange={event => { setSaldos({ ...saldos, [linea.id]: event.target.value }); setRevisada(false) }} />
+          </label>)}
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={revisada} onChange={event => setRevisada(event.target.checked)} /> Revisé los saldos iniciales de este cliente</label>
+          <button className={buttonClass} disabled={!revisada || ocupado}>Activar cuenta corriente</button>
+        </form>}
+
+        {data.activa && data.a_favor > 0 && data.saldo_entregado > 0 && (
+          <button type="button" className={secondaryClass} disabled={ocupado} onClick={() => void operar(async () => {
+            await api.post(endpoint + '/aplicar-credito')
+            await actualizar('Saldo a favor imputado a las entregas pendientes más antiguas.')
+          })}>Aplicar saldo a favor a entregas pendientes</button>
+        )}
+
+        {data.activa && mostrarCobro && <form onSubmit={preparar} className="space-y-3 rounded-2xl bg-slate-50 p-4">
+          <h4 className="font-bold text-slate-800">Registrar cobro</h4>
+          <fieldset disabled={ocupado || Boolean(preview)} className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm font-semibold">Importe en pesos<input className={inputClass} type="number" required min="0.01" step="0.01" value={importe} onChange={event => setImporte(event.target.value)} /></label>
+            <label className="text-sm font-semibold">Fecha<input className={inputClass} type="date" required value={fecha} onChange={event => setFecha(event.target.value)} /></label>
+            <label className="text-sm font-semibold">Medio<select className={inputClass} value={medio} onChange={event => setMedio(event.target.value as keyof typeof medios)}>
+              {Object.entries(medios).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+            </select></label>
+            <label className="text-sm font-semibold">Referencia <span className="font-normal">(opcional)</span><input className={inputClass} maxLength={250} value={referencia} onChange={event => setReferencia(event.target.value)} /></label>
+            <label className="text-sm font-semibold sm:col-span-2">Imputar el cobro<select className={inputClass} value={modo} onChange={event => { setModo(event.target.value as Modo); setDirecto('') }}>
+              <option value="automatico">A las entregas pendientes más antiguas</option>
+              <option value="pedido">A un pedido específico</option>
+              <option value="articulo">A un artículo específico</option>
+              <option value="favor">Dejar como saldo a favor</option>
+            </select></label>
+            {modo === 'pedido' && <label className="text-sm font-semibold">Pedido<select required className={inputClass} value={pedidos.has(pedido) ? pedido : ''} onChange={event => { setPedido(event.target.value); setDirecto('') }}>
+              <option value="">Elegir pedido</option>{Array.from(pedidos, ([id, numero]) => <option key={id} value={id}>{numero}</option>)}
+            </select></label>}
+            {modo === 'articulo' && <label className="text-sm font-semibold">Artículo<select required className={inputClass} value={destino.length ? item : ''} onChange={event => { setItem(event.target.value); setDirecto('') }}>
+              <option value="">Elegir artículo</option>{pendientes.map(linea => <option key={linea.id} value={linea.id}>{linea.numero_pedido} · {linea.descripcion} · {pesos(linea.saldo)}</option>)}
+            </select></label>}
+            {modalidadDirecta && <>
+              <label className="text-sm font-semibold">Importe al destino <span className="font-normal">({pesos(saldoDestino)} pendientes)</span>
+                <input className={inputClass} type="number" min="0.01" step="0.01" max={Math.min(saldoDestino, centavos(importe)) / 100} placeholder="Hasta cubrir su saldo" value={directo} onChange={event => setDirecto(event.target.value)} />
+              </label>
+              <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                <input type="checkbox" checked={restoAutomatico} onChange={event => setRestoAutomatico(event.target.checked)} /> Aplicar el resto a las entregas pendientes más antiguas
+              </label>
+            </>}
+          </fieldset>
+          {preview ? <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+            <h5 className="font-bold text-slate-800">Distribución del cobro</h5>
+            {Object.entries(preview.aplicaciones).map(([id, monto]) => <p className="flex justify-between gap-3 text-sm" key={id}>
+              <span>{lineas.get(id)?.numero_pedido} · {lineas.get(id)?.descripcion ?? 'Artículo ' + id}</span><strong>{pesos(monto)}</strong>
+            </p>)}
+            <p className="text-sm">Saldo a favor generado <strong>{pesos(preview.a_favor)}</strong></p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={buttonClass} disabled={ocupado} onClick={confirmar}>Confirmar cobro</button>
+              <button type="button" className={secondaryClass} disabled={ocupado} onClick={() => setPreview(undefined)}>Editar cobro</button>
+            </div>
+          </div> : <button className={buttonClass} disabled={ocupado}>Revisar imputación</button>}
+        </form>}
+
+        {data.activa && <div className="space-y-3">
+          <details open>
+            <summary className="cursor-pointer font-bold text-slate-800">Artículos con saldo ({pendientes.length})</summary>
+            <ul className="divide-y divide-slate-100">
+              {pendientes.map(linea => <li key={linea.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm">
+                <span><Link className="font-semibold text-primary" to={'/pedidos/' + linea.pedido_id}>{linea.numero_pedido}</Link> · {linea.descripcion}
+                  <small className="block text-slate-600">{linea.estado === 'entregado' ? 'Entregado' : 'Por entregar'}{linea.aplicado > 0 && ' · Pagado ' + pesos(linea.aplicado)}</small></span>
+                <strong>{pesos(linea.saldo)}</strong>
+              </li>)}
+            </ul>
+          </details>
+          <details open>
+            <summary className="cursor-pointer font-bold text-slate-800">Historial de cobros ({data.cobros.length})</summary>
+            {data.cobros.map(cobro => <div key={cobro.id} className="mt-2 rounded-xl border border-slate-200 p-3 text-sm">
+              <details>
+                <summary className="cursor-pointer"><strong>{pesos(cobro.importe)}</strong> · {cobro.fecha.split('-').reverse().join('/')} · {medios[cobro.medio as keyof typeof medios] ?? cobro.medio}{cobro.revertido && ' · Revertido'}</summary>
+                {cobro.referencia && <p className="mt-2">{cobro.referencia}</p>}
+                {cobro.imputaciones.map((a, index) => <p key={index} className="mt-1"><Link className="text-primary" to={'/pedidos/' + a.pedido_id}>{a.numero_pedido ?? 'Pedido ' + a.pedido_id}</Link> · {lineas.get(String(a.item_id))?.descripcion ?? 'Artículo ' + a.item_id} · {pesos(a.importe)}</p>)}
+                {!cobro.revertido && cobro.sin_imputar > 0 && <p className="mt-1">Disponible a favor {pesos(cobro.sin_imputar)}</p>}
+                {cobro.revertido ? <p className="mt-1">Motivo de reversión · {cobro.motivo_reversion}</p> :
+                  <button type="button" className="mt-2 font-semibold text-red-700" disabled={ocupado} onClick={() => { setReversion(cobro.id); setMotivo('') }}>Revertir cobro</button>}
+                {reversion === cobro.id && <form className="mt-2 space-y-2" onSubmit={event => {
+                  event.preventDefault()
+                  void operar(async () => {
+                    await api.post(endpoint + '/cobros/' + cobro.id + '/reversion', { motivo })
+                    setReversion(undefined)
+                    await actualizar('Cobro revertido. Se actualizaron los saldos.')
+                  })
+                }}>
+                  <label className="block">Motivo de la reversión<input required maxLength={250} className={inputClass} value={motivo} onChange={event => setMotivo(event.target.value)} /></label>
+                  <div className="flex flex-wrap gap-2">
+                    <button className={secondaryClass} disabled={ocupado}>Confirmar reversión</button>
+                    <button type="button" className={secondaryClass} onClick={() => setReversion(undefined)}>Cancelar</button>
+                  </div>
+                </form>}
+              </details>
+            </div>)}
+          </details>
+        </div>}
+      </>}
+    </section>
+  )
+}

@@ -274,7 +274,7 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
         nombre: '',
         variante: '',
         sku: generateSKU(),
-        tipo: 'impresion_3d',
+        tipo: localStorage.getItem('3ld_ultima_modalidad_articulo') === 'comprado' ? 'comprado' : 'impresion_3d',
         categoria_id: savedCatId ? parseInt(savedCatId, 10) : null,
         categoria_secundaria_id: savedCatSecId ? parseInt(savedCatSecId, 10) : null,
         figuras_por_kit: 0,
@@ -472,6 +472,7 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
         toast('Producto actualizado', 'success')
       } else {
         await createMutation.mutateAsync(p)
+        localStorage.setItem('3ld_ultima_modalidad_articulo', data.tipo === 'comprado' ? 'comprado' : 'impresion_3d')
         toast('Producto creado', 'success')
       }
       onClose()
@@ -723,6 +724,22 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
                     placeholder="Ej. Chop Primera Nacional"
                   />
                   {errors.nombre && <p className="mt-1 text-xs text-red-400">{errors.nombre.message}</p>}
+                </div>
+                <div>
+                  <label htmlFor="modalidad-producto" className="block text-sm font-bold text-slate-700">Modalidad de venta</label>
+                  <select
+                    id="modalidad-producto"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                    value={watch('tipo') === 'comprado' ? 'comprado' : 'impresion_3d'}
+                    onChange={(event) => {
+                      const tipo = event.target.value === 'comprado' ? 'comprado' : 'impresion_3d'
+                      setValue('tipo', tipo, { shouldDirty: true })
+                      if (!producto || isDuplicate) localStorage.setItem('3ld_ultima_modalidad_articulo', tipo)
+                    }}
+                  >
+                    <option value="impresion_3d">Impresión 3D · admite pedidos sin stock</option>
+                    <option value="comprado">Reventa · requiere stock disponible</option>
+                  </select>
                 </div>
 
                 <div>

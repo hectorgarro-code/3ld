@@ -16,7 +16,7 @@ const tipoConfig: Record<string, { label: string; color: string; emoji: string }
   ceramica: { label: 'Cerámica', color: 'bg-secondary/20 text-secondary', emoji: '🏺' },
   juguete_educativo: { label: 'Juguete', color: 'bg-accent/20 text-accent', emoji: '🧩' },
   accesorio: { label: 'Accesorio', color: 'bg-brand-purple/20 text-brand-purple', emoji: '⚙️' },
-  comprado: { label: 'Comprado', color: 'bg-blue-500/20 text-blue-400', emoji: '🛍️' },
+  comprado: { label: 'Reventa', color: 'bg-blue-500/20 text-blue-400', emoji: '🛍️' },
   fabricado: { label: 'Fabricado', color: 'bg-orange-500/20 text-orange-400', emoji: '🔨' },
   compuesto: { label: 'Compuesto', color: 'bg-pink-500/20 text-pink-400', emoji: '📦' },
 }
@@ -24,6 +24,7 @@ const tipoConfig: Record<string, { label: string; color: string; emoji: string }
 const TIPO_OPTIONS: { value: ProductoTipo | 'todos'; label: string }[] = [
   { value: 'todos', label: 'Todos' },
   { value: 'impresion_3d', label: '3D' },
+  { value: 'comprado', label: 'Reventa' },
   { value: 'ceramica', label: 'Cerámica' },
   { value: 'juguete_educativo', label: 'Juguetes' },
   { value: 'accesorio', label: 'Accesorios' },

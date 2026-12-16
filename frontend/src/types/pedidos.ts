@@ -11,7 +11,13 @@ export type PedidoEstado =
   | 'cobrado'
   | 'anulado'
 
+export interface CobranzaPedido {
+  saldo: number
+  estado: 'cobrado' | 'parcial' | 'pendiente'
+}
+
 export interface PedidoItem {
+  cobranza?: CobranzaPedido
   id: number
   pedido_id: number
   producto_id?: number
@@ -70,6 +76,8 @@ export interface PedidoHistorial {
 }
 
 export interface Pedido {
+  cobranza?: CobranzaPedido
+  cuenta_corriente_activa?: boolean
   id: number
   origen?: PedidoOrigen
   mercadopago_status?: string | null

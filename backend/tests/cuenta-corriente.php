@@ -1,0 +1,93 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Controllers\CuentaCorrienteController;
+use App\Repositories\DashboardRepository;
+use App\Repositories\PedidoRepository;
+use App\Services\CuentaCorriente;
+use Slim\Psr7\Factory\ServerRequestFactory;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+function check(bool $ok, string $label): void
+{
+    if (!$ok) throw new RuntimeException($label);
+    echo "OK: {$label}\n";
+}
+
+$port = (int) (getenv('CUENTA_TEST_PORT') ?: 33346);
+if ($port < 1024 || $port === 3306) throw new RuntimeException('Usá un servidor MariaDB desechable.');
+$name = 'cuenta_test_' . bin2hex(random_bytes(4));
+$dsn = "mysql:host=127.0.0.1;port={$port};charset=utf8mb4";
+$server = new PDO($dsn, 'root', '');
+$schema = file_get_contents(__DIR__ . '/../../database/schema.sql');
+$schema = substr($schema, 0, strpos($schema, '-- Config costos por defecto'));
+$server->exec(preg_replace('/\bsistema3ld\b/', $name, $schema));
+
+try {
+    $db = new PDO($dsn . ';dbname=' . $name, 'root', '', [
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES => false,
+    ]);
+    $db->exec('ALTER TABLE pedidos ADD mercadopago_status VARCHAR(50)');
+    $db->exec('ALTER TABLE pedido_items ADD stock_descontado TINYINT NOT NULL DEFAULT 0, ADD archivo_url VARCHAR(500)');
+    $db->exec("INSERT INTO clientes (id,nombre) VALUES (1,'Cliente prueba'),(2,'Otro cliente')");
+    $db->exec("INSERT INTO pedidos (id,numero_pedido,cliente_id,estado,descuento_pct,impuesto_pct,total,created_at,mercadopago_status)
+        VALUES (10,'TEST-10',1,'entregado',0,0,100,'2026-01-01',NULL),
+               (20,'TEST-20',1,'entregado',10,0,90,'2026-01-02',NULL),
+               (30,'TEST-30',1,'aprobado',0,0,100,'2026-01-03',NULL),
+               (40,'TEST-40',1,'cobrado',0,0,100,'2026-01-04',NULL),
+               (50,'TEST-50',1,'entregado',0,0,100,'2026-01-05','approved'),
+               (60,'TEST-60',2,'entregado',0,0,100,'2026-01-01',NULL)");
+    $db->exec("INSERT INTO pedido_items (id,pedido_id,descripcion,estado,precio_unit,subtotal)
+        VALUES (1,10,'Artículo viejo','entregado',100,100), (2,20,'Artículo siguiente','entregado',100,100),
+               (3,30,'Vaso','aprobado',100,100), (4,40,'Cobrado histórico','cobrado',100,100),
+               (5,50,'Pago online','entregado',100,100), (6,60,'Otra cuenta','entregado',100,100)");
+    $cuenta = new CuentaCorriente($db);
+    $repo = new PedidoRepository($db);
+    check(!$cuenta->disponible(), 'La instalación existente sigue operativa antes de activar la cuenta');
+    $request = (new ServerRequestFactory())->createServerRequest('GET', '/')->withAttribute('user', ['id' => 8]);
+    $controller = new CuentaCorrienteController($db);
+    $response = $controller->atender($request, 1, 'listar');
+    check($response->getStatusCode() === 200, (string) $response->getBody());
+    $cuenta->instalar();
+    $estado = $cuenta->resumen(1);
+    check(!$estado['activa'] && $estado['saldo_entregado'] === 19000 && $estado['saldo_por_entregar'] === 10000, 'Apertura conserva pendientes y excluye histórico cobrado y pago online');
+    $cuenta->abrir(1, [1 => ['original' => 10000, 'saldo' => 8000], 2 => ['original' => 9000, 'saldo' => 9000]], 8);
+    check($cuenta->resumen(1)['saldo_entregado'] === 17000, 'Se conserva el ajuste de cobranza previo');
+    $pago = ['clave' => '71e785ee-f4cb-4632-a1fa-088cc50930e7', 'fecha' => '2026-12-15',
+        'medio' => 'transferencia', 'importe' => 14500, 'directas' => [3 => 3500], 'automatico' => true];
+    $preview = $cuenta->cobrar(1, $pago + ['preview' => true], 8);
+    check($preview['aplicaciones'] === [3 => 3500, 1 => 8000, 2 => 3000], 'Pago mixto aplica el monto elegido al artículo y el saldo por antigüedad');
+    check($cuenta->resumen(1)['cobros'] === [], 'La vista previa no registra movimientos');
+    $pago['confirmacion'] = $preview['confirmacion'];
+    $id = $cuenta->cobrar(1, $pago, 8)['id'];
+    check($cuenta->cobrar(1, $pago, 8)['id'] === $id && count($cuenta->resumen(1)['cobros']) === 1, 'Reintentar no duplica un cobro');
+    $estado = $cuenta->resumen(1);
+    check($estado['saldo_entregado'] === 6000 && $estado['saldo_por_entregar'] === 6500, 'Saldo parcial por artículo');
+    check((new DashboardRepository($db))->getKpis()['saldo_por_cobrar'] == 225, 'Inicio refleja el saldo de cuenta activa y conserva el cálculo anterior para las demás');
+    check($db->query('SELECT estado FROM pedido_items WHERE id = 3')->fetchColumn() === 'aprobado', 'El pago no cambia el estado operativo');
+    try {
+        $repo->deleteItem(3);
+        throw new RuntimeException('Se eliminó un artículo imputado');
+    } catch (DomainException) {
+        check(true, 'Protección contra eliminación de un artículo imputado');
+    }
+    try {
+        $repo->cambiarEstadoItem(2, 'cobrado', null);
+        throw new RuntimeException('Se pudo marcar Cobrado sin registrar un cobro');
+    } catch (DomainException) {
+        check(true, 'Cuenta activa usa cobros registrados en lugar de marcar el estado');
+    }
+    $cuenta->revertir(1, $id, 'Comprobante duplicado en el sistema anterior', 8);
+    check($cuenta->resumen(1)['saldo_entregado'] === 17000, 'Reversión conserva la apertura y devuelve el saldo');
+    $anticipo = ['clave' => '8b49640f-633d-4927-8fec-a073bb268784', 'fecha' => '2026-12-15', 'medio' => 'efectivo', 'importe' => 20000];
+    $preview = $cuenta->cobrar(1, $anticipo + ['preview' => true], 8);
+    $cuenta->cobrar(1, $anticipo + ['confirmacion' => $preview['confirmacion']], 8);
+    check($cuenta->resumen(1)['a_favor'] === 20000, 'Anticipo queda disponible en cuenta');
+    $repo->cambiarEstadoItem(3, 'entregado', null);
+    check($cuenta->resumen(1)['saldo_entregado'] === 7000 && $cuenta->resumen(1)['a_favor'] === 0, 'La entrega aplica crédito a los pendientes más antiguos');
+    check($cuenta->resumen(2)['saldo_entregado'] === 10000, 'Un cliente no puede consumir saldo de otra cuenta');
+} finally {
+    $server->exec('DROP DATABASE ' . $name);
+}

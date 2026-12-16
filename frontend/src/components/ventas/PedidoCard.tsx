@@ -1,3 +1,4 @@
+import { EstadoCobranza } from './EstadoCobranza'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { formatARS } from '@/lib/cost-calculator'
@@ -80,7 +81,7 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
                   estadoColors[pedido.estado]
                 )}
               >
-                {Object.entries(estadoLabels).map(([val, label]) => (
+                {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || !pedido.cobranza || pedido.estado === 'cobrado').map(([val, label]) => (
                   <option key={val} value={val} className="bg-white text-slate-800">
                     {label}
                   </option>
@@ -110,6 +111,7 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
 
         <div className="flex items-center justify-between pt-1">
           <p className="text-lg font-black text-primary">{formatARS(pedido.total)}</p>
+          <EstadoCobranza cobranza={pedido.cobranza} />
           <p className="text-xs text-slate-400">{formatDate(pedido.created_at)}</p>
         </div>
 

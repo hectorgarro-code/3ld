@@ -1,7 +1,8 @@
+import { EstadoCobranza } from '@/components/ventas/EstadoCobranza'
 import { useState } from 'react'
 import { PedidoTiendaFicha } from '@/components/ventas/PedidoTiendaFicha'
 import { ShipmentPanel } from '@/components/shipping/ShipmentPanel'
-import { useParams, useNavigate } from 'react-router-dom'
+import { Link, useParams, useNavigate } from 'react-router-dom'
 import { usePedido, useCambiarEstadoPedido, useAnularPedido, useDeletePedidoItem } from '@/hooks/usePedidos'
 import api from '@/lib/api'
 import { formatARS } from '@/lib/cost-calculator'
@@ -180,6 +181,13 @@ export default function PedidoDetailPage() {
             </>
           )}
 
+          {pedido.cliente_id > 0 && !['presupuesto', 'anulado', 'cobrado'].includes(pedido.estado) && pedido.mercadopago_status !== 'approved' && (
+            <Link className="rounded-xl bg-primary px-3 py-1.5 text-xs font-bold text-white print:hidden"
+              to={'/clientes/' + pedido.cliente_id + '?cobrarPedido=' + pedido.id + '#cuenta-corriente'}>
+              Registrar cobro
+            </Link>
+          )}
+
           <select
             value={pedido.estado}
             onChange={(e) => handleCambiarEstado(e.target.value as PedidoEstado)}
@@ -189,7 +197,7 @@ export default function PedidoDetailPage() {
               estadoColors[pedido.estado]
             )}
           >
-            {Object.entries(estadoLabels).map(([val, label]) => (
+            {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || !pedido.cuenta_corriente_activa || pedido.estado === 'cobrado').map(([val, label]) => (
               <option key={val} value={val} className="bg-white text-slate-800">
                 {label}
               </option>
@@ -252,6 +260,8 @@ export default function PedidoDetailPage() {
         </details>
       )}
 
+      <EstadoCobranza cobranza={pedido.cobranza} />
+
       {/* Estado stepper */}
       {pedido.estado !== 'anulado' && (
         <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4">
@@ -260,7 +270,7 @@ export default function PedidoDetailPage() {
           </p>
           <div className="relative flex justify-between">
             <div className="absolute top-4 left-0 right-0 h-0.5 bg-slate-50" />
-            {ESTADO_STEPS.map((step, i) => (
+            {ESTADO_STEPS.filter(estado => estado !== 'cobrado' || !pedido.cuenta_corriente_activa || pedido.estado === 'cobrado').map((step, i) => (
               <div key={step} className="relative flex flex-col items-center gap-1.5">
                 <div
                   className={cn(
@@ -319,6 +329,14 @@ export default function PedidoDetailPage() {
                     <p className="text-sm font-bold text-slate-800">
                       {item.producto?.nombre ?? item.producto_nombre ?? item.descripcion ?? item.descripcion_custom ?? 'Ítem'}
                     </p>
+                    <EstadoCobranza cobranza={item.cobranza} />
+                    {pedido.cliente_id > 0 && pedido.estado !== 'anulado' && !['presupuesto', 'anulado', 'cobrado'].includes(item.estado)
+                      && pedido.mercadopago_status !== 'approved' && item.cobranza?.estado !== 'cobrado' && (
+                      <Link className="text-xs font-semibold text-primary print:hidden"
+                        to={'/clientes/' + pedido.cliente_id + '?cobrarPedido=' + pedido.id + '&cobrarItem=' + item.id + '#cuenta-corriente'}>
+                        Imputar cobro
+                      </Link>
+                    )}
                     {(item.archivo_url || item.producto?.archivo_url) && (
                       <a
                         href={item.archivo_url || item.producto?.archivo_url}

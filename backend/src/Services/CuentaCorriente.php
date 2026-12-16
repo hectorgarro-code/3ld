@@ -1,0 +1,311 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use DomainException;
+use PDO;
+use PDOException;
+use Throwable;
+
+final class CuentaCorriente
+{
+    private static ?\WeakMap $schemas = null;
+
+    public function __construct(private PDO $db) {}
+
+    public function disponible(): bool
+    {
+        self::$schemas ??= new \WeakMap();
+        if (isset(self::$schemas[$this->db])) return self::$schemas[$this->db];
+        try {
+            $this->db->query('SELECT cliente_id FROM cc_aperturas LIMIT 0');
+            return self::$schemas[$this->db] = true;
+        } catch (PDOException $error) {
+            if ($error->getCode() !== '42S02') throw $error;
+            return self::$schemas[$this->db] = false;
+        }
+    }
+
+    public function instalar(): void
+    {
+        if ($this->disponible()) return;
+        $this->db->exec("CREATE TABLE IF NOT EXISTS cc_cobros (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, cliente_id INT UNSIGNED NOT NULL,
+            clave CHAR(36) NOT NULL, importe BIGINT UNSIGNED NOT NULL, medio VARCHAR(30) NOT NULL,
+            fecha DATE NOT NULL, referencia VARCHAR(250), usuario_id INT UNSIGNED,
+            creado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, revertido DATETIME NULL,
+            revertido_por INT UNSIGNED, motivo_reversion VARCHAR(250),
+            UNIQUE KEY cc_cobro_clave (cliente_id, clave)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $this->db->exec("CREATE TABLE IF NOT EXISTS cc_imputaciones (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, cobro_id BIGINT UNSIGNED NOT NULL,
+            item_id INT UNSIGNED NOT NULL, pedido_id INT UNSIGNED NOT NULL, importe BIGINT UNSIGNED NOT NULL,
+            creado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX cc_imputacion_item (item_id), INDEX cc_imputacion_pedido (pedido_id),
+            FOREIGN KEY (cobro_id) REFERENCES cc_cobros(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $this->db->exec("CREATE TABLE IF NOT EXISTS cc_saldos_iniciales (
+            item_id INT UNSIGNED PRIMARY KEY, pedido_id INT UNSIGNED NOT NULL,
+            importe_original BIGINT UNSIGNED NOT NULL, pagado_previo BIGINT UNSIGNED NOT NULL,
+            INDEX cc_saldos_pedido (pedido_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $this->db->exec("CREATE TABLE IF NOT EXISTS cc_entregas (
+            item_id INT UNSIGNED PRIMARY KEY, fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        // La apertura se crea al final y funciona como indicador de que el esquema está listo.
+        $this->db->exec("CREATE TABLE IF NOT EXISTS cc_aperturas (
+            cliente_id INT UNSIGNED PRIMARY KEY, usuario_id INT UNSIGNED,
+            creado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        self::$schemas[$this->db] = true;
+    }
+
+    public function activa(int $clienteId): bool
+    {
+        if (!$this->disponible()) return false;
+        $stmt = $this->db->prepare('SELECT 1 FROM cc_aperturas WHERE cliente_id = ?');
+        $stmt->execute([$clienteId]);
+        return (bool) $stmt->fetchColumn();
+    }
+
+    public function bloquearCliente(int $clienteId): void
+    {
+        $stmt = $this->db->prepare('SELECT id FROM clientes WHERE id = ? FOR UPDATE');
+        $stmt->execute([$clienteId]);
+        if (!$stmt->fetchColumn()) throw new DomainException('El cliente no existe.');
+    }
+
+    private function operar(int $clienteId, callable $action): mixed
+    {
+        $this->db->beginTransaction();
+        try {
+            $this->bloquearCliente($clienteId);
+            $result = $action();
+            $this->db->commit();
+            return $result;
+        } catch (Throwable $error) {
+            $this->db->rollBack();
+            throw $error;
+        }
+    }
+
+    public function lineas(?int $clienteId, bool $lock = false, array $pedidos = []): array
+    {
+        $params = $clienteId === null ? [] : [$clienteId];
+        $filtro = $clienteId === null
+            ? 'EXISTS (SELECT 1 FROM cc_aperturas apertura WHERE apertura.cliente_id = p.cliente_id)'
+            : 'p.cliente_id = ?';
+        if ($pedidos) {
+            $filtro .= ' AND p.id IN (' . implode(',', array_fill(0, count($pedidos), '?')) . ')';
+            $params = array_merge($params, $pedidos);
+        }
+        $stmt = $this->db->prepare("SELECT i.id, i.pedido_id, p.numero_pedido, i.estado,
+            COALESCE(NULLIF(i.descripcion, ''), producto.nombre, 'Artículo') AS descripcion,
+            COALESCE(e.fecha, p.fecha_entrega_real, p.created_at) AS fecha,
+            ROUND(i.subtotal * (1 - COALESCE(p.descuento_pct, 0) / 100)
+                * (1 + COALESCE(p.impuesto_pct, 0) / 100) * 100) AS importe,
+            COALESCE(s.pagado_previo, 0) + COALESCE((
+                SELECT SUM(a.importe) FROM cc_imputaciones a JOIN cc_cobros c ON c.id = a.cobro_id
+                WHERE a.item_id = i.id AND c.revertido IS NULL
+            ), 0) AS aplicado
+            FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id
+            LEFT JOIN productos producto ON producto.id = i.producto_id
+            LEFT JOIN cc_entregas e ON e.item_id = i.id
+            LEFT JOIN cc_saldos_iniciales s ON s.item_id = i.id
+            WHERE {$filtro} AND p.estado NOT IN ('anulado','cancelado')
+              AND i.estado IN ('aprobado','en_produccion','terminado','entregado','cobrado')
+              AND COALESCE(p.mercadopago_status, '') <> 'approved'
+            ORDER BY fecha, p.id, i.id" . ($lock ? ' FOR UPDATE' : ''));
+        $stmt->execute($params);
+        $rows = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $row['id'] = (int) $row['id'];
+            $row['pedido_id'] = (int) $row['pedido_id'];
+            $row['importe'] = max(0, (int) $row['importe']);
+            $row['aplicado'] = $row['estado'] === 'cobrado' ? $row['importe'] : (int) $row['aplicado'];
+            $row['saldo'] = max(0, $row['importe'] - $row['aplicado']);
+            $rows[$row['id']] = $row;
+        }
+        return $rows;
+    }
+
+    public function registrarEntrega(int $itemId): void
+    {
+        $this->db->prepare('INSERT IGNORE INTO cc_entregas (item_id) VALUES (?)')->execute([$itemId]);
+    }
+
+    public function borrarEntrega(int $itemId): void
+    {
+        $this->db->prepare('DELETE FROM cc_entregas WHERE item_id = ?')->execute([$itemId]);
+    }
+
+    public function proteger(int $pedido, ?int $item = null): void
+    {
+        if (!$this->disponible()) return;
+        $id = $item ?? $pedido;
+        $campo = $item === null ? 'pedido_id' : 'item_id';
+        $consulta = $this->db->prepare("SELECT
+            EXISTS (SELECT 1 FROM cc_imputaciones a JOIN cc_cobros c ON c.id = a.cobro_id
+                WHERE a.{$campo} = ? AND c.revertido IS NULL)
+            OR EXISTS (SELECT 1 FROM cc_saldos_iniciales s WHERE s.{$campo} = ? AND s.pagado_previo > 0)
+            OR EXISTS (SELECT 1 FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id
+                JOIN cc_aperturas a ON a.cliente_id = p.cliente_id
+                WHERE i." . ($item === null ? 'pedido_id' : 'id') . " = ? AND i.estado = 'cobrado')");
+        $consulta->execute([$id, $id, $id]);
+        if ($consulta->fetchColumn()) {
+            throw new DomainException('Hay un cobro o ajuste inicial asociado. Revisá la cuenta corriente antes de modificar el importe, anular o eliminar esta venta.');
+        }
+    }
+
+    public function resumen(int $clienteId): array
+    {
+        $lineas = $this->lineas($clienteId);
+        $stmt = $this->db->prepare("SELECT c.*, c.importe - COALESCE((SELECT SUM(i.importe)
+            FROM cc_imputaciones i WHERE i.cobro_id = c.id), 0) AS sin_imputar
+            FROM cc_cobros c WHERE c.cliente_id = ? ORDER BY c.fecha DESC, c.id DESC");
+        $stmt->execute([$clienteId]);
+        $cobros = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $imputaciones = $this->db->prepare("SELECT a.cobro_id, a.pedido_id, a.item_id, a.importe, p.numero_pedido FROM cc_imputaciones a
+            JOIN cc_cobros c ON c.id = a.cobro_id LEFT JOIN pedidos p ON p.id = a.pedido_id
+            WHERE c.cliente_id = ? ORDER BY a.id");
+        $imputaciones->execute([$clienteId]);
+        $porCobro = [];
+        foreach ($imputaciones->fetchAll(PDO::FETCH_ASSOC) as $a) $porCobro[$a['cobro_id']][] = $a;
+        $aFavor = 0;
+        foreach ($cobros as &$cobro) {
+            $cobro['imputaciones'] = $porCobro[$cobro['id']] ?? [];
+            if (!$cobro['revertido']) $aFavor += (int) $cobro['sin_imputar'];
+        }
+        unset($cobro);
+        $entregado = $porEntregar = 0;
+        foreach ($lineas as $linea) {
+            if ($linea['estado'] === 'entregado') $entregado += $linea['saldo'];
+            else $porEntregar += $linea['saldo'];
+        }
+        return ['activa' => $this->activa($clienteId), 'lineas' => array_values($lineas), 'cobros' => $cobros,
+            'saldo_entregado' => $entregado, 'saldo_por_entregar' => $porEntregar, 'a_favor' => $aFavor];
+    }
+
+    public function abrir(int $clienteId, array $saldos, ?int $usuario): void
+    {
+        $this->operar($clienteId, function () use ($clienteId, $saldos, $usuario) {
+            if ($this->activa($clienteId)) throw new DomainException('La cuenta corriente ya está activa.');
+            $actual = array_filter($this->lineas($clienteId, true), fn($item) => $item['estado'] === 'entregado' && $item['saldo'] > 0);
+            if (count($actual) !== count($saldos)) throw new DomainException('Cambió el listado de entregas. Revisá los saldos antes de confirmar.');
+            $save = $this->db->prepare('INSERT INTO cc_saldos_iniciales (item_id, pedido_id, importe_original, pagado_previo) VALUES (?, ?, ?, ?)');
+            foreach ($actual as $id => $item) {
+                $row = $saldos[$id] ?? null;
+                if (!is_array($row) || ($row['original'] ?? null) !== $item['saldo'] || !is_int($row['saldo'] ?? null)
+                    || $row['saldo'] < 0 || $row['saldo'] > $item['saldo']) {
+                    throw new DomainException('Hay un saldo inválido o una entrega cambió. Volvé a revisar el corte.');
+                }
+                $save->execute([$id, $item['pedido_id'], $item['saldo'], $item['saldo'] - $row['saldo']]);
+            }
+            $this->db->prepare('INSERT INTO cc_aperturas (cliente_id, usuario_id) VALUES (?, ?)')->execute([$clienteId, $usuario]);
+        });
+    }
+
+    public static function repartir(array $lineas, int $importe, array $directas, bool $automatico): array
+    {
+        $aplicaciones = [];
+        foreach ($directas as $id => $monto) {
+            if (!is_int($monto) || $monto <= 0 || $monto > $importe || $monto > ($lineas[$id]['saldo'] ?? 0)) {
+                throw new DomainException('La imputación supera el saldo de la línea o el importe del cobro.');
+            }
+            $aplicaciones[$id] = $monto;
+            $lineas[$id]['saldo'] -= $monto;
+            $importe -= $monto;
+        }
+        if ($automatico) {
+            foreach ($lineas as $id => $linea) {
+                if ($importe === 0) break;
+                if ($linea['estado'] !== 'entregado' || $linea['saldo'] <= 0) continue;
+                $aplicado = min($importe, $linea['saldo']);
+                $aplicaciones[$id] = ($aplicaciones[$id] ?? 0) + $aplicado;
+                $importe -= $aplicado;
+            }
+        }
+        return ['aplicaciones' => $aplicaciones, 'a_favor' => $importe];
+    }
+
+    public function cobrar(int $clienteId, array $body, ?int $usuario): array
+    {
+        $clave = $body['clave'] ?? '';
+        $importe = $body['importe'] ?? 0;
+        $medio = $body['medio'] ?? '';
+        $fecha = $body['fecha'] ?? '';
+        $directas = $body['directas'] ?? [];
+        $automatico = ($body['automatico'] ?? false) === true;
+        if (!is_string($clave) || !preg_match('/^[a-f0-9-]{36}$/i', $clave) || !is_int($importe) || $importe <= 0 || $importe > 999999999999
+            || !in_array($medio, ['efectivo','transferencia','tarjeta','mercado_pago','otro'], true)
+            || !is_string($fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $fecha, $parts)
+            || !checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]) || !is_array($directas)) {
+            throw new DomainException('Revisá el importe, la fecha y el medio de cobro.');
+        }
+        $referencia = trim((string) ($body['referencia'] ?? ''));
+        if (mb_strlen($referencia) > 250) throw new DomainException('La referencia admite hasta 250 caracteres.');
+        $preview = ($body['preview'] ?? false) === true;
+        $procesar = function () use ($clienteId, $clave, $importe, $medio, $fecha, $referencia, $directas, $automatico, $body, $usuario, $preview) {
+            if (!$this->activa($clienteId)) throw new DomainException('Primero confirmá el saldo inicial del cliente.');
+            if (!$preview) {
+                $stmt = $this->db->prepare('SELECT id FROM cc_cobros WHERE cliente_id = ? AND clave = ?');
+                $stmt->execute([$clienteId, $clave]);
+                if ($existente = $stmt->fetchColumn()) return ['id' => (int) $existente];
+            }
+            $lineas = $this->lineas($clienteId, !$preview);
+            $resultado = self::repartir($lineas, $importe, $directas, $automatico);
+            $firma = hash('sha256', json_encode([$clave, $importe, $medio, $fecha, $referencia, $resultado], JSON_THROW_ON_ERROR));
+            if ($preview) return $resultado + ['confirmacion' => $firma];
+            if (($body['confirmacion'] ?? '') !== $firma) throw new DomainException('Cambió el reparto. Volvé a revisar la vista previa.');
+            $this->db->prepare('INSERT INTO cc_cobros (cliente_id, clave, importe, medio, fecha, referencia, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+                ->execute([$clienteId, $clave, $importe, $medio, $fecha, $referencia, $usuario]);
+            $id = (int) $this->db->lastInsertId();
+            $this->guardarImputaciones($id, $resultado['aplicaciones'], $lineas);
+            return ['id' => $id];
+        };
+        return $preview ? $procesar() : $this->operar($clienteId, $procesar);
+    }
+
+    private function guardarImputaciones(int $cobro, array $aplicaciones, array $lineas): void
+    {
+        $stmt = $this->db->prepare('INSERT INTO cc_imputaciones (cobro_id, item_id, pedido_id, importe) VALUES (?, ?, ?, ?)');
+        foreach ($aplicaciones as $item => $monto) $stmt->execute([$cobro, $item, $lineas[$item]['pedido_id'], $monto]);
+    }
+
+    public function aplicarCredito(int $clienteId): void
+    {
+        if (!$this->activa($clienteId)) return;
+        $aplicar = function () use ($clienteId) {
+            $stmt = $this->db->prepare("SELECT c.id, c.importe - COALESCE((SELECT SUM(i.importe) FROM cc_imputaciones i WHERE i.cobro_id = c.id), 0) AS saldo
+                FROM cc_cobros c WHERE c.cliente_id = ? AND c.revertido IS NULL ORDER BY c.fecha, c.id");
+            $stmt->execute([$clienteId]);
+            $creditos = array_filter($stmt->fetchAll(PDO::FETCH_ASSOC), fn($cobro) => (int) $cobro['saldo'] > 0);
+            if (!$creditos) return;
+            $lineas = $this->lineas($clienteId, true);
+            foreach ($creditos as $cobro) {
+                $reparto = self::repartir($lineas, (int) $cobro['saldo'], [], true);
+                $this->guardarImputaciones((int) $cobro['id'], $reparto['aplicaciones'], $lineas);
+                foreach ($reparto['aplicaciones'] as $id => $importe) $lineas[$id]['saldo'] -= $importe;
+            }
+        };
+        if ($this->db->inTransaction()) {
+            $this->bloquearCliente($clienteId);
+            $aplicar();
+        } else {
+            $this->operar($clienteId, $aplicar);
+        }
+    }
+
+    public function revertir(int $clienteId, int $cobroId, string $motivo, ?int $usuario): void
+    {
+        $motivo = trim($motivo);
+        if ($motivo === '' || mb_strlen($motivo) > 250) throw new DomainException('Indicá un motivo de reversión de hasta 250 caracteres.');
+        $this->operar($clienteId, function () use ($clienteId, $cobroId, $motivo, $usuario) {
+            $stmt = $this->db->prepare('UPDATE cc_cobros SET revertido = CURRENT_TIMESTAMP, motivo_reversion = ?, revertido_por = ? WHERE cliente_id = ? AND id = ? AND revertido IS NULL');
+            $stmt->execute([$motivo, $usuario, $clienteId, $cobroId]);
+            if (!$stmt->rowCount()) throw new DomainException('El cobro no existe o ya fue revertido.');
+        });
+    }
+}
