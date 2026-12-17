@@ -9,7 +9,7 @@ return [
         'charset' => 'utf8mb4',
     ],
     'jwt' => [
-        'secret'     => 'clave_secreta_super_segura_sistema_3ld_prod',
+        'secret'     => getenv('JWT_SECRET') ?: '',
         'expiration' => 86400,
     ],
     'app' => [

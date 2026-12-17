@@ -860,10 +860,13 @@ $app->get('/api/v1/google/catalog.xml', function ($req, $res) use ($container) {
 
 // ── Health check (no auth) ───────────────────────────────────────────────────
 $app->get('/api/v1/health', function ($req, $res) {
+    $releaseFile = dirname(__DIR__) . '/release.txt';
+    $release = is_readable($releaseFile) ? trim((string) file_get_contents($releaseFile)) : '';
     $res->getBody()->write(json_encode([
         'success' => true,
         'message' => 'Sistema 3LD API funcionando',
         'version' => '1.0.0',
+        'release' => preg_match('/^[a-f0-9]{40}$/D', $release) ? $release : null,
         'time'    => date('c'),
     ]));
     return $res->withHeader('Content-Type', 'application/json');
