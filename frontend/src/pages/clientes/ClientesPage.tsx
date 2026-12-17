@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useClientes, useCreateCliente } from '@/hooks/useClientes'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -13,9 +13,11 @@ import { ClienteFormModal } from '@/components/clientes/ClienteFormModal'
 function ClienteCard({ cliente }: { cliente: Cliente }) {
   const navigate = useNavigate()
   return (
+    <article className="rounded-2xl border border-slate-100 bg-white card-shadow">
     <button
+      type="button"
       onClick={() => navigate(`/clientes/${cliente.id}`)}
-      className="w-full rounded-2xl border border-slate-100 bg-white card-shadow p-4 text-left transition-all hover:border-secondary/40 active:scale-[0.98]"
+      className="w-full rounded-t-2xl px-4 pt-4 pb-3 text-left transition-colors hover:bg-slate-50"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-3">
@@ -53,6 +55,12 @@ function ClienteCard({ cliente }: { cliente: Cliente }) {
         </p>
       )}
     </button>
+    <div className="px-4 pb-3">
+      <Link to={'/cobranzas?cliente=' + cliente.id} className="inline-flex rounded-lg bg-primary px-3 py-1.5 text-sm font-bold text-white">
+        Cobrar
+      </Link>
+    </div>
+    </article>
   )
 }
 

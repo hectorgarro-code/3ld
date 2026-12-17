@@ -26,19 +26,19 @@ function errorMessage(error: unknown) {
   return (error as { response?: { data?: { message?: string } } }).response?.data?.message ?? 'No se pudo completar la operación. Volvé a intentar.'
 }
 
-export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
+export function CuentaCorrientePanel({ clienteId, abrirCobro = false }: { clienteId: number; abrirCobro?: boolean }) {
   const endpoint = '/clientes/' + clienteId + '/cuenta-corriente'
   const queryClient = useQueryClient()
   const [params] = useSearchParams()
   const pedidoInicial = params.get('cobrarPedido') ?? ''
   const itemInicial = params.get('cobrarItem') ?? ''
-  const { data, isPending, isError, refetch } = useQuery({
+  const { data, isPending, isError, error: errorDeCarga, refetch } = useQuery({
     queryKey: ['cuenta-corriente', clienteId],
     queryFn: async () => (await api.get<{ data: Cuenta }>(endpoint)).data.data,
   })
   const [saldos, setSaldos] = useState<Record<number, string>>({})
   const [revisada, setRevisada] = useState(false)
-  const [mostrarCobro, setMostrarCobro] = useState(Boolean(pedidoInicial || itemInicial))
+  const [mostrarCobro, setMostrarCobro] = useState(abrirCobro || Boolean(pedidoInicial || itemInicial))
   const [modo, setModo] = useState<Modo>(itemInicial ? 'articulo' : pedidoInicial ? 'pedido' : 'automatico')
   const [pedido, setPedido] = useState(pedidoInicial)
   const [item, setItem] = useState(itemInicial)
@@ -56,10 +56,15 @@ export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
   const [mensaje, setMensaje] = useState('')
   const [error, setError] = useState('')
   const section = useRef<HTMLElement>(null)
+  const campoImporte = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (!isPending && window.location.hash === '#cuenta-corriente') section.current?.scrollIntoView({ block: 'start' })
   }, [isPending, pedidoInicial, itemInicial])
+
+  useEffect(() => {
+    if (mostrarCobro && data?.activa) campoImporte.current?.focus()
+  }, [mostrarCobro, data?.activa])
 
   async function operar(action: () => Promise<void>) {
     setOcupado(true)
@@ -102,6 +107,7 @@ export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
           saldo: centavos(saldos[linea.id] ?? String(linea.saldo / 100)),
         }])),
       })
+      setMostrarCobro(true)
       await actualizar('Cuenta corriente activada.')
     })
   }
@@ -157,7 +163,10 @@ export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       {mensaje && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{mensaje}</p>}
       {isPending && <p className="text-sm text-slate-500">Cargando cuenta corriente…</p>}
-      {isError && <button type="button" className={secondaryClass} onClick={() => void refetch()}>Reintentar carga de la cuenta</button>}
+      {isError && <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+        <p className="mb-2">{errorMessage(errorDeCarga)}</p>
+        <button type="button" className={secondaryClass} onClick={() => void refetch()}>Reintentar carga de la cuenta</button>
+      </div>}
       {data && <>
         <div className="grid gap-2 sm:grid-cols-3">
           {[
@@ -178,8 +187,10 @@ export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
             <input aria-label={'Saldo inicial de ' + linea.numero_pedido + ' ' + linea.descripcion} className={inputClass + ' max-w-36'} type="number" step="0.01" min="0" max={linea.saldo / 100} required
               value={saldos[linea.id] ?? String(linea.saldo / 100)} onChange={event => { setSaldos({ ...saldos, [linea.id]: event.target.value }); setRevisada(false) }} />
           </label>)}
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={revisada} onChange={event => setRevisada(event.target.checked)} /> Revisé los saldos iniciales de este cliente</label>
-          <button className={buttonClass} disabled={!revisada || ocupado}>Activar cuenta corriente</button>
+          {entregados.length > 0 && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={revisada} onChange={event => setRevisada(event.target.checked)} /> Revisé los saldos iniciales de este cliente
+          </label>}
+          <button className={buttonClass} disabled={ocupado || (entregados.length > 0 && !revisada)}>Activar y registrar cobro</button>
         </form>}
 
         {data.activa && data.a_favor > 0 && data.saldo_entregado > 0 && (
@@ -192,7 +203,7 @@ export function CuentaCorrientePanel({ clienteId }: { clienteId: number }) {
         {data.activa && mostrarCobro && <form onSubmit={preparar} className="space-y-3 rounded-2xl bg-slate-50 p-4">
           <h4 className="font-bold text-slate-800">Registrar cobro</h4>
           <fieldset disabled={ocupado || Boolean(preview)} className="grid gap-3 sm:grid-cols-2">
-            <label className="text-sm font-semibold">Importe en pesos<input className={inputClass} type="number" required min="0.01" step="0.01" value={importe} onChange={event => setImporte(event.target.value)} /></label>
+            <label className="text-sm font-semibold">Importe en pesos<input ref={campoImporte} className={inputClass} type="number" required min="0.01" step="0.01" value={importe} onChange={event => setImporte(event.target.value)} /></label>
             <label className="text-sm font-semibold">Fecha<input className={inputClass} type="date" required value={fecha} onChange={event => setFecha(event.target.value)} /></label>
             <label className="text-sm font-semibold">Medio<select className={inputClass} value={medio} onChange={event => setMedio(event.target.value as keyof typeof medios)}>
               {Object.entries(medios).map(([key, label]) => <option value={key} key={key}>{label}</option>)}

@@ -56,6 +56,7 @@ const PedidoDetailPage = lazy(() => import('@/pages/ventas/PedidoDetailPage'))
 const NuevoPedidoPage = lazy(() => import('@/pages/ventas/NuevoPedidoPage'))
 const ManualShipmentPage = lazy(() => import('@/components/shipping/ShipmentPanel'))
 const ClientesPage = lazy(() => import('@/pages/clientes/ClientesPage'))
+const CobranzasPage = lazy(() => import('@/pages/clientes/CobranzasPage'))
 const ClienteDetailPage = lazy(() => import('@/pages/clientes/ClienteDetailPage'))
 const ProductosPage = lazy(() => import('@/pages/productos/ProductosPage'))
 const ProduccionPage = lazy(() => import('@/pages/produccion/ProduccionPage'))
@@ -185,6 +186,14 @@ export const router = createBrowserRouter([
         element: (
           <Suspense fallback={<PageLoader />}>
             <ClientesPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: 'cobranzas',
+        element: (
+          <Suspense fallback={<PageLoader />}>
+            <CobranzasPage />
           </Suspense>
         ),
       },

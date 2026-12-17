@@ -42,18 +42,15 @@ class AuthMiddleware implements MiddlewareInterface
         try {
             $secret  = $this->config['jwt']['secret'];
             $decoded = JWT::decode($token, new Key($secret, 'HS256'));
-            $user    = (array) $decoded;
-
-            // Attach decoded user to the request
-            $request = $request->withAttribute('user', $user);
-
-            return $handler->handle($request);
         } catch (ExpiredException $e) {
             return ApiResponse::error('Token expirado', 401);
         } catch (SignatureInvalidException $e) {
             return ApiResponse::error('Token inválido', 401);
         } catch (Throwable $e) {
-            return ApiResponse::error('Token inválido: ' . $e->getMessage(), 401);
+            return ApiResponse::error('Token inválido', 401);
         }
+
+        // Application exceptions belong to Slim's error handler, not to authentication.
+        return $handler->handle($request->withAttribute('user', (array) $decoded));
     }
 }

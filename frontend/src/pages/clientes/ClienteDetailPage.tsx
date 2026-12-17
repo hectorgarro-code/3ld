@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { Link, useParams, useNavigate } from 'react-router-dom'
 import { useCliente, useUpdateCliente } from '@/hooks/useClientes'
 import { usePedidos } from '@/hooks/usePedidos'
 import { formatARS } from '@/lib/cost-calculator'
@@ -36,12 +36,8 @@ export default function ClienteDetailPage() {
   const navigate = useNavigate()
   const [showEditModal, setShowEditModal] = useState(false)
   const { data: cliente, isLoading } = useCliente(id)
-  const { data: pedidosData } = usePedidos({ per_page: 10 })
-
-  // Filter pedidos for this client (API should handle this, but we filter locally for now)
-  const pedidosCliente = pedidosData?.data.filter(
-    (p) => p.cliente_id === Number(id)
-  ) ?? []
+  const { data: pedidosData } = usePedidos({ per_page: 10, cliente_ids: [Number(id)], enabled: Boolean(cliente) })
+  const pedidosCliente = pedidosData?.data ?? []
 
   if (isLoading) {
     return (
@@ -94,6 +90,9 @@ export default function ClienteDetailPage() {
             </p>
           </div>
         </div>
+        <Link to={'/cobranzas?cliente=' + cliente.id} className="rounded-lg bg-primary px-3 py-2 text-sm font-bold text-white">
+          Cobrar
+        </Link>
         <button
           onClick={() => setShowEditModal(true)}
           className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-white card-shadow text-slate-500 hover:text-secondary transition-colors"

@@ -346,11 +346,11 @@ $app->group('/api/v1', function (RouteCollectorProxy $api) use ($config, $auth, 
             $atender = static fn($req, $args, $accion) =>
                 (new \App\Controllers\CuentaCorrienteController($container->get(PDO::class)))
                     ->atender($req, (int) $args['id'], $accion, (int) ($args['cobro'] ?? 0));
-            $cc->get('', static fn($req, $res, $args) => $atender($req, $args, 'listar'));
-            $cc->post('/apertura', static fn($req, $res, $args) => $atender($req, $args, 'abrir'));
-            $cc->post('/cobros', static fn($req, $res, $args) => $atender($req, $args, 'cobrar'));
-            $cc->post('/aplicar-credito', static fn($req, $res, $args) => $atender($req, $args, 'credito'));
-            $cc->post('/cobros/{cobro}/reversion', static fn($req, $res, $args) => $atender($req, $args, 'revertir'));
+            $cc->get('', fn($req, $res, $args) => $atender($req, $args, 'listar'));
+            $cc->post('/apertura', fn($req, $res, $args) => $atender($req, $args, 'abrir'));
+            $cc->post('/cobros', fn($req, $res, $args) => $atender($req, $args, 'cobrar'));
+            $cc->post('/aplicar-credito', fn($req, $res, $args) => $atender($req, $args, 'credito'));
+            $cc->post('/cobros/{cobro}/reversion', fn($req, $res, $args) => $atender($req, $args, 'revertir'));
         });
         $g->get('[/]',        function ($req, $res) use ($container) {
             return $container->get(ClientesController::class)->index($req, $res);

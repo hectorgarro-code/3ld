@@ -30,6 +30,7 @@ try {
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES => false,
     ]);
     $db->exec('ALTER TABLE pedidos ADD mercadopago_status VARCHAR(50)');
+    $db->exec('ALTER TABLE productos ADD piezas TEXT');
     $db->exec('ALTER TABLE pedido_items ADD stock_descontado TINYINT NOT NULL DEFAULT 0, ADD archivo_url VARCHAR(500)');
     $db->exec("INSERT INTO clientes (id,nombre) VALUES (1,'Cliente prueba'),(2,'Otro cliente')");
     $db->exec("INSERT INTO pedidos (id,numero_pedido,cliente_id,estado,descuento_pct,impuesto_pct,total,created_at,mercadopago_status)
