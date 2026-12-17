@@ -89,6 +89,35 @@ try {
     $repo->cambiarEstadoItem(3, 'entregado', null);
     check($cuenta->resumen(1)['saldo_entregado'] === 7000 && $cuenta->resumen(1)['a_favor'] === 0, 'La entrega aplica crédito a los pendientes más antiguos');
     check($cuenta->resumen(2)['saldo_entregado'] === 10000, 'Un cliente no puede consumir saldo de otra cuenta');
+
+    $pos = ['cliente_id'=>2, 'origen'=>'pos', 'estado'=>'aprobado', 'impuesto_pct'=>0,
+        'items'=>[['descripcion'=>'Trabajo POS a fabricar', 'cantidad'=>2, 'precio_unit'=>50]],
+        'cobro_pos'=>['clave'=>'7294d4a4-1584-4865-8aed-5368ac104add','importe'=>10000,'medio'=>'efectivo']];
+    $venta = $repo->create($pos, null);
+    $idVenta = (int) $venta['id'];
+    check($venta['estado'] === 'aprobado' && !$cuenta->activa(2), 'El POS cobra sin entregar ni abrir los saldos históricos');
+    check($cuenta->resumen(2)['saldo_entregado'] === 10000 && $cuenta->resumen(2)['saldo_por_entregar'] === 0,
+        'El cobro POS se aplica solo a su venta y conserva la deuda previa');
+    check((int) $repo->create($pos, null)['id'] === $idVenta && count($cuenta->resumen(2)['cobros']) === 1,
+        'El reintento devuelve la misma venta y el mismo cobro');
+    check((new DashboardRepository($db))->getKpis()['saldo_por_cobrar'] == 170, 'El panel excluye el cobro POS de una cuenta todavía sin apertura');
+
+    $pos['cobro_pos']['clave'] = '4b537c79-577a-4a63-969d-5f629d984a5d';
+    $pos['cobro_pos']['importe'] = 12000;
+    $cantidadAntes = (int) $db->query('SELECT COUNT(*) FROM pedidos')->fetchColumn();
+    try {
+        $repo->create($pos, null);
+        throw new RuntimeException('Se aceptó un importe desactualizado');
+    } catch (DomainException) {
+        check((int) $db->query('SELECT COUNT(*) FROM pedidos')->fetchColumn() === $cantidadAntes,
+            'Importe desactualizado revierte tanto la venta como el cobro');
+    }
+
+    $pos['cliente_id'] = 1;
+    $pos['cobro_pos']['importe'] = 10000;
+    $ventaActiva = $repo->create($pos, null);
+    check($ventaActiva['estado'] === 'aprobado' && $cuenta->resumen(1)['saldo_entregado'] === 7000,
+        'El POS guarda juntos la venta y el cobro de una cuenta activa');
 } finally {
     $server->exec('DROP DATABASE ' . $name);
 }

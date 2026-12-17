@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { usePedidos, usePedidoItems } from '@/hooks/usePedidos'
 import { useClientes } from '@/hooks/useClientes'
 import { useFilterStore } from '@/store/filterStore'
@@ -22,8 +22,11 @@ const ESTADOS: { value: PedidoEstado; label: string; color: string }[] = [
   { value: 'anulado', label: 'Anulado', color: 'bg-rose-100 text-rose-800 border border-rose-200' },
 ]
 
-export default function VentasPage() {
-  const [vista, setVista] = useState<'producto' | 'pedido' | 'produccion'>('producto')
+export default function VentasPage({ produccion = false }: { produccion?: boolean }) {
+  const [params] = useSearchParams()
+  const pedidoFiltrado = produccion ? Number(params.get('pedido')) || undefined : undefined
+  const [vistaPedidos, setVista] = useState<'producto' | 'pedido'>('producto')
+  const vista = produccion ? 'produccion' : vistaPedidos
   const [origen, setOrigen] = useState<'no_tienda' | 'local' | 'sin_confirmar'>('no_tienda')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -54,11 +57,14 @@ export default function VentasPage() {
     enabled: vista === 'producto',
   })
 
-  const estadosProduccion = ventasEstados.length ? ventasEstados.filter(esEstadoProduccion) : [...ESTADOS_PRODUCCION]
+  const [filtroProduccion, setFiltroProduccion] = useState<PedidoEstado[]>([])
+  const [clientesProduccion, setClientesProduccion] = useState<number[]>([])
+  const estadosProduccion = filtroProduccion.length ? filtroProduccion.filter(esEstadoProduccion) : [...ESTADOS_PRODUCCION]
   const produccionQuery = usePedidoItems({
-    origen,
     estados: estadosProduccion,
-    cliente_ids: ventasClientes,
+    pedido_id: pedidoFiltrado,
+    solo_fabricacion: 1,
+    cliente_ids: clientesProduccion,
     search: debouncedSearch || undefined,
     enabled: vista === 'produccion' && estadosProduccion.length > 0,
     all: true,
@@ -102,7 +108,7 @@ export default function VentasPage() {
       {/* Encabezado visible únicamente al imprimir con detalle de filtros */}
       <div className="hidden print:flex justify-between items-end border-b-2 border-slate-900 pb-2 mb-2 text-slate-900">
         <div>
-          <h1 className="text-lg font-black uppercase tracking-wide">3LD · Listado de Ventas / Pedidos</h1>
+          <h1 className="text-lg font-black uppercase tracking-wide">3LD · {produccion ? 'Producción consolidada' : 'Listado de ventas y pedidos'}</h1>
           <p className="text-[11px] text-slate-600 font-medium">
             Vista: {nombreVista}
             {ventasEstados.length > 0 && ` | Estados: ${ventasEstados.map(e => ESTADOS.find(x => x.value === e)?.label).filter(Boolean).join(', ')}`}
@@ -118,7 +124,7 @@ export default function VentasPage() {
 
       <div className="flex flex-col sm:flex-row gap-4 print-hidden justify-between items-start sm:items-center">
         {/* View Toggle */}
-        <div className="flex w-full flex-wrap gap-1 rounded-xl bg-white card-shadow p-1 sm:w-auto">
+        {!produccion && <div className="flex w-full flex-wrap gap-1 rounded-xl bg-white card-shadow p-1 sm:w-auto">
           <button
             onClick={() => setVista('producto')}
             className={cn(
@@ -139,28 +145,17 @@ export default function VentasPage() {
             <Package className="h-4 w-4" />
             Por Pedido
           </button>
-          <button type="button" aria-pressed={vista === 'produccion'} onClick={() => setVista('produccion')}
-            className={cn('whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold', vista === 'produccion' ? 'bg-primary text-white' : 'text-slate-500 hover:bg-slate-50 hover:text-primary')}>
-            Producción consolidada
-          </button>
+        </div>}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {!produccion && <Link to="/pedidos/nuevo" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white hover:bg-primary-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Nuevo pedido</Link>}
+          <details className="relative z-30">
+            <summary className="flex min-h-11 cursor-pointer items-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-primary">Más acciones</summary>
+            <button type="button" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); window.print() }}
+              className="absolute right-0 mt-1 flex min-w-40 gap-2 rounded-lg border bg-white p-3 text-sm shadow-lg">
+              <Printer size={16} /> Imprimir listado
+            </button>
+          </details>
         </div>
-
-        <Link to="/pedidos/envios" className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700">
-          Nuevo envío manual
-        </Link>
-
-        <Link to="/pedidos/tienda" className="rounded-lg border border-primary/40 bg-white px-4 py-2 text-sm font-bold text-primary">
-          Pedidos tienda
-        </Link>
-
-        {/* Print Button */}
-        <button
-          onClick={() => window.print()}
-          className="flex items-center justify-center gap-2 rounded-xl bg-white card-shadow px-4 py-2.5 text-sm font-bold text-slate-700 transition-colors hover:text-primary w-full sm:w-auto"
-        >
-          <Printer className="h-4 w-4" />
-          Imprimir Listado
-        </button>
       </div>
 
       {/* Search */}
@@ -177,26 +172,27 @@ export default function VentasPage() {
 
       {/* Filtros Multi-Selección */}
       <div className="flex flex-wrap gap-3 pb-1 print-hidden items-center relative z-10">
-        <select aria-label="Origen de las ventas" value={origen}
+        {!produccion && <select aria-label="Origen de las ventas" value={origen}
           onChange={(event) => setOrigen(event.target.value as typeof origen)}
           className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700">
           <option value="no_tienda">Local e histórico</option>
           <option value="local">POS y manual</option>
           <option value="sin_confirmar">Sin origen confirmado</option>
-        </select>
+        </select>}
+        {pedidoFiltrado && <Link to="/produccion/consolidada" className="text-sm font-semibold text-primary">Quitar filtro del pedido</Link>}
         <MultiSelectFilter
           label="Estado"
-          options={ESTADOS}
-          selectedValues={ventasEstados}
-          onChange={(vals) => setVentasEstados(vals as PedidoEstado[])}
+          options={produccion ? ESTADOS.filter(estado => esEstadoProduccion(estado.value)) : ESTADOS}
+          selectedValues={produccion ? filtroProduccion : ventasEstados}
+          onChange={(vals) => (produccion ? setFiltroProduccion : setVentasEstados)(vals as PedidoEstado[])}
         />
 
         <MultiSelectFilter
           label="Cliente"
           icon={<Users className="h-3.5 w-3.5" />}
           options={clientesData?.data.map(c => ({ label: c.nombre, value: c.id })) || []}
-          selectedValues={ventasClientes}
-          onChange={(vals) => setVentasClientes(vals as number[])}
+          selectedValues={produccion ? clientesProduccion : ventasClientes}
+          onChange={(vals) => (produccion ? setClientesProduccion : setVentasClientes)(vals as number[])}
         />
       </div>
 

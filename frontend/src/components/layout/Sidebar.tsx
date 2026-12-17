@@ -15,6 +15,7 @@ import {
   Store,
   CreditCard,
   Wallet,
+  Truck,
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
@@ -54,6 +55,13 @@ export const navGroups: NavGroup[] = [
       { to: '/visitas', label: 'Visitas & Métricas', icon: <Activity className="h-5 w-5 shrink-0" /> },
       { to: '/multimedia', label: 'Biblioteca Fotos', icon: <ImageIcon className="h-5 w-5 shrink-0" /> },
       { to: '/redes', label: 'Planificador Redes', icon: <Share2 className="h-5 w-5 shrink-0 text-indigo-500" /> },
+    ],
+  },
+  {
+    label: 'Operación',
+    items: [
+      { to: '/produccion/consolidada', label: 'Producción consolidada', icon: <Printer className="h-5 w-5 shrink-0" /> },
+      { to: '/pedidos/envios', label: 'Envío manual', icon: <Truck className="h-5 w-5 shrink-0" /> },
     ],
   },
   {

@@ -152,7 +152,7 @@ final class PedidosTienda
             }
 
             $firstPayment = $status === 'approved' && !$previouslyPaid;
-            $estado = $firstPayment && $pedido['estado'] === 'presupuesto' ? 'cobrado' : $pedido['estado'];
+            $estado = $firstPayment && $pedido['estado'] === 'presupuesto' ? 'aprobado' : $pedido['estado'];
             $update = $this->db->prepare("UPDATE pedidos SET estado = ?, mercadopago_payment_id = ?,
                 mercadopago_status = ?, saldo_pendiente = IF(? = 'approved', 0.00, saldo_pendiente), updated_at = NOW()
                 WHERE id = ?");
@@ -170,7 +170,7 @@ final class PedidosTienda
                         error_log('3LD: falta procesar inventario del pedido web ' . $id);
                     }
                     if ($estado !== $pedido['estado']) {
-                        $sync = $this->db->prepare("UPDATE pedido_items SET estado = 'cobrado' WHERE pedido_id = ? AND estado = 'presupuesto'");
+                        $sync = $this->db->prepare("UPDATE pedido_items SET estado = 'aprobado' WHERE pedido_id = ? AND estado = 'presupuesto'");
                         $sync->execute([$id]);
                     }
                 }

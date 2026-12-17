@@ -11,6 +11,8 @@ use Throwable;
 
 final class CuentaCorriente
 {
+    public const MEDIOS = ['efectivo', 'transferencia', 'tarjeta', 'mercado_pago', 'otro'];
+
     private static ?\WeakMap $schemas = null;
 
     public function __construct(private PDO $db) {}
@@ -97,6 +99,10 @@ final class CuentaCorriente
         $filtro = $clienteId === null
             ? 'EXISTS (SELECT 1 FROM cc_aperturas apertura WHERE apertura.cliente_id = p.cliente_id)'
             : 'p.cliente_id = ?';
+        if ($clienteId === null && $pedidos) {
+            $filtro = "({$filtro} OR EXISTS (SELECT 1 FROM cc_imputaciones ip
+                JOIN cc_cobros cp ON cp.id = ip.cobro_id WHERE ip.pedido_id = p.id AND cp.revertido IS NULL))";
+        }
         if ($pedidos) {
             $filtro .= ' AND p.id IN (' . implode(',', array_fill(0, count($pedidos), '?')) . ')';
             $params = array_merge($params, $pedidos);
@@ -152,7 +158,8 @@ final class CuentaCorriente
             OR EXISTS (SELECT 1 FROM cc_saldos_iniciales s WHERE s.{$campo} = ? AND s.pagado_previo > 0)
             OR EXISTS (SELECT 1 FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id
                 JOIN cc_aperturas a ON a.cliente_id = p.cliente_id
-                WHERE i." . ($item === null ? 'pedido_id' : 'id') . " = ? AND i.estado = 'cobrado')");
+                WHERE i." . ($item === null ? 'pedido_id' : 'id') . " = ? AND i.estado = 'cobrado'
+                    AND COALESCE(p.mercadopago_status, '') <> 'approved')");
         $consulta->execute([$id, $id, $id]);
         if ($consulta->fetchColumn()) {
             throw new DomainException('Hay un cobro o ajuste inicial asociado. Revisá la cuenta corriente antes de modificar el importe, anular o eliminar esta venta.');
@@ -239,7 +246,7 @@ final class CuentaCorriente
         $directas = $body['directas'] ?? [];
         $automatico = ($body['automatico'] ?? false) === true;
         if (!is_string($clave) || !preg_match('/^[a-f0-9-]{36}$/i', $clave) || !is_int($importe) || $importe <= 0 || $importe > 999999999999
-            || !in_array($medio, ['efectivo','transferencia','tarjeta','mercado_pago','otro'], true)
+            || !in_array($medio, self::MEDIOS, true)
             || !is_string($fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $fecha, $parts)
             || !checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]) || !is_array($directas)) {
             throw new DomainException('Revisá el importe, la fecha y el medio de cobro.');
@@ -266,6 +273,30 @@ final class CuentaCorriente
             return ['id' => $id];
         };
         return $preview ? $procesar() : $this->operar($clienteId, $procesar);
+    }
+
+    public function pedidoDeCobro(int $cliente, string $clave): ?int
+    {
+        $stmt = $this->db->prepare('SELECT i.pedido_id FROM cc_cobros c JOIN cc_imputaciones i ON i.cobro_id = c.id
+            WHERE c.cliente_id = ? AND c.clave = ? LIMIT 1');
+        $stmt->execute([$cliente, $clave]);
+        $pedido = $stmt->fetchColumn();
+        return $pedido === false ? null : (int) $pedido;
+    }
+
+    public function registrarCobroPos(int $cliente, int $pedido, array $cobro, ?int $usuario): void
+    {
+        $lineas = $this->lineas($cliente, true, [$pedido]);
+        $imputaciones = array_filter(array_column($lineas, 'saldo', 'id'));
+        $importe = array_sum($imputaciones);
+        if ($importe <= 0 || $importe !== $cobro['importe']) {
+            throw new DomainException('El total cambió. Revisá los precios y descuentos antes de cobrar.');
+        }
+        $stmt = $this->db->prepare('INSERT INTO cc_cobros (cliente_id, clave, importe, medio, fecha, referencia, usuario_id)
+            VALUES (?, ?, ?, ?, CURRENT_DATE, ?, ?)');
+        $stmt->execute([$cliente, $cobro['clave'], $importe, $cobro['medio'], 'Venta POS', $usuario]);
+        $this->guardarImputaciones((int) $this->db->lastInsertId(), $imputaciones, $lineas);
+        $this->db->prepare('UPDATE pedidos SET total = ? WHERE id = ?')->execute([$importe / 100, $pedido]);
     }
 
     private function guardarImputaciones(int $cobro, array $aplicaciones, array $lineas): void

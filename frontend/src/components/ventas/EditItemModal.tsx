@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useUpdatePedidoItem } from '@/hooks/usePedidos'
 import { toast } from '@/store/toastStore'
 import { formatARS } from '@/lib/cost-calculator'
-import { X, Save, Loader2, ExternalLink } from 'lucide-react'
+import { X, Save, Loader2, ExternalLink, Pencil } from 'lucide-react'
+import { dialogHeader, dialogIconButton, dialogSurface } from '@/components/ui/dialogStyles'
+import { formControl, formLabel, formPrimary, formSecondary } from '@/components/ui/formStyles'
 import type { PedidoItem, PedidoItemFlattened } from '@/types'
 
 interface EditItemModalProps {
@@ -13,6 +15,21 @@ interface EditItemModalProps {
 
 export function EditItemModal({ item, onClose, onSuccess }: EditItemModalProps) {
   const updateItem = useUpdatePedidoItem()
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const fieldId = useId()
+  const descriptionRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    dialog?.showModal()
+    descriptionRef.current?.focus()
+    return () => dialog?.close()
+  }, [])
+
+  function closeDialog() {
+    dialogRef.current?.close()
+    onClose()
+  }
 
   const [descripcion, setDescripcion] = useState(
     item.descripcion ?? (item as any).producto_nombre ?? ''
@@ -49,181 +66,95 @@ export function EditItemModal({ item, onClose, onSuccess }: EditItemModalProps) 
       })
       toast('Ítem actualizado correctamente', 'success')
       onSuccess?.()
-      onClose()
+      closeDialog()
     } catch (err: any) {
       toast(err.response?.data?.message || 'Error al actualizar el ítem', 'error')
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-100">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4 bg-slate-50/50">
-          <div>
-            <h3 className="text-base font-bold text-slate-800">Editar Ítem de Pedido</h3>
-            <p className="text-xs text-slate-400">Modificá precio, costo, cantidad o detalle</p>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-          >
-            <X className="h-5 w-5" />
-          </button>
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={`${fieldId}-title`}
+      className={`${dialogSurface} max-w-xl`}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!updateItem.isPending) closeDialog()
+      }}
+    >
+      <header className={dialogHeader}>
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <Pencil aria-hidden="true" className="size-5" />
+          </span>
+          <h2 id={`${fieldId}-title`} className="text-lg font-bold">Editar artículo del pedido</h2>
+        </div>
+        <button type="button" aria-label="Cerrar edición" className={dialogIconButton} onClick={closeDialog} disabled={updateItem.isPending}>
+          <X aria-hidden="true" className="size-5" />
+        </button>
+      </header>
+
+      <form onSubmit={handleSubmit}>
+        <div className="space-y-5 px-4 py-5 sm:px-6">
+          <fieldset className="space-y-3">
+            <legend className="mb-2 font-bold">Detalle del artículo</legend>
+            <div>
+              <label htmlFor={`${fieldId}-descripcion`} className={formLabel}>Descripción</label>
+              <input ref={descriptionRef} id={`${fieldId}-descripcion`} value={descripcion} onChange={(e) => setDescripcion(e.target.value)} className={formControl} />
+            </div>
+            <div>
+              <label htmlFor={`${fieldId}-notas`} className={formLabel}>Nota del pedido</label>
+              <input id={`${fieldId}-notas`} value={notas} onChange={(e) => setNotas(e.target.value)} className={formControl} />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+                <label htmlFor={`${fieldId}-stl`} className={formLabel}>Enlace al archivo STL</label>
+                {archivoUrl && (
+                  <a href={archivoUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-8 items-center gap-1 rounded-md text-xs font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary">
+                    <ExternalLink aria-hidden="true" className="size-3" />
+                    Abrir enlace
+                  </a>
+                )}
+              </div>
+              <input type="url" id={`${fieldId}-stl`} value={archivoUrl} onChange={(e) => setArchivoUrl(e.target.value)} placeholder="https://" className={formControl} />
+            </div>
+          </fieldset>
+
+          <fieldset className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:p-4">
+            <legend className="px-1 font-bold">Cantidad y precio</legend>
+            <div>
+              <label htmlFor={`${fieldId}-cantidad`} className={formLabel}>Cantidad</label>
+              <input id={`${fieldId}-cantidad`} type="number" min="0.01" step="any" required value={cantidad} onChange={(e) => setCantidad(parseFloat(e.target.value) || 0)} className={formControl} />
+            </div>
+            <div>
+              <label htmlFor={`${fieldId}-precio`} className={formLabel}>Precio unitario ($)</label>
+              <input id={`${fieldId}-precio`} type="number" min="0" step="any" required value={precioUnit} onChange={(e) => setPrecioUnit(parseFloat(e.target.value) || 0)} className={formControl} />
+            </div>
+            <div>
+              <label htmlFor={`${fieldId}-costo`} className={formLabel}>Costo unitario ($)</label>
+              <input id={`${fieldId}-costo`} type="number" min="0" step="any" value={costoUnit} onChange={(e) => setCostoUnit(e.target.value)} className={formControl} />
+            </div>
+            <div>
+              <label htmlFor={`${fieldId}-descuento`} className={formLabel}>Descuento (%)</label>
+              <input id={`${fieldId}-descuento`} type="number" min="0" max="100" step="any" value={descuentoPct} onChange={(e) => setDescuentoPct(parseFloat(e.target.value) || 0)} className={formControl} />
+            </div>
+          </fieldset>
         </div>
 
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Artículo / Descripción
-            </label>
-            <input
-              type="text"
-              value={descripcion}
-              onChange={(e) => setDescripcion(e.target.value)}
-              placeholder="Ej: Servicio IMPRESION a pedido"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none"
-            />
+        <footer className="sticky bottom-0 space-y-3 border-t border-slate-100 bg-white px-4 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-xl bg-primary/10 px-3 py-2 text-primary">
+            <span className="text-sm font-semibold">Subtotal del artículo</span>
+            <output className="text-lg font-bold tabular-nums">{formatARS(subtotal)}</output>
           </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Nota / Detalle
-            </label>
-            <input
-              type="text"
-              value={notas}
-              onChange={(e) => setNotas(e.target.value)}
-              placeholder="Ej: Perchero bomberos con llavero"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center justify-between">
-              <span>URL del Archivo / STL</span>
-              {archivoUrl && (
-                <a
-                  href={archivoUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-primary hover:underline inline-flex items-center gap-1 font-semibold text-[11px]"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  Abrir enlace
-                </a>
-              )}
-            </label>
-            <input
-              type="url"
-              value={archivoUrl}
-              onChange={(e) => setArchivoUrl(e.target.value)}
-              placeholder="https://drive.google.com/... o MakerWorld"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Cantidad
-              </label>
-              <input
-                type="number"
-                min="0.01"
-                step="any"
-                required
-                value={cantidad}
-                onChange={(e) => setCantidad(parseFloat(e.target.value) || 0)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Precio Unit. ($)
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="any"
-                required
-                value={precioUnit}
-                onChange={(e) => setPrecioUnit(parseFloat(e.target.value) || 0)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none font-semibold text-primary"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Costo Unit. ($) <span className="text-[10px] text-slate-400 font-normal">(Para margen)</span>
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={costoUnit}
-                onChange={(e) => setCostoUnit(e.target.value)}
-                placeholder="0.00"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Descuento (%)
-              </label>
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="any"
-                value={descuentoPct}
-                onChange={(e) => setDescuentoPct(parseFloat(e.target.value) || 0)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-primary focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Subtotal preview */}
-          <div className="rounded-xl bg-slate-50 p-3 flex justify-between items-center border border-slate-100">
-            <span className="text-xs font-semibold text-slate-500">Subtotal del ítem:</span>
-            <span className="text-base font-bold text-primary">{formatARS(subtotal)}</span>
-          </div>
-
-          {/* Actions */}
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={updateItem.isPending}
-              className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-100 transition-colors"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={updateItem.isPending}
-              className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white shadow-md shadow-primary/20 hover:opacity-90 active:scale-95 transition-all disabled:opacity-50"
-            >
-              {updateItem.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Guardando...
-                </>
-              ) : (
-                <>
-                  <Save className="h-4 w-4" />
-                  Guardar Cambios
-                </>
-              )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={closeDialog} disabled={updateItem.isPending} className={formSecondary}>Cancelar</button>
+            <button type="submit" disabled={updateItem.isPending} className={formPrimary}>
+              {updateItem.isPending ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <Save aria-hidden="true" className="size-4" />}
+              {updateItem.isPending ? 'Guardando…' : 'Guardar cambios'}
             </button>
           </div>
-        </form>
-      </div>
-    </div>
+        </footer>
+      </form>
+    </dialog>
   )
 }

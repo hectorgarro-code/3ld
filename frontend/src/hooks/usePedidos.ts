@@ -44,6 +44,7 @@ export function usePedido(id: number | string | undefined) {
 }
 
 type CreatePedidoPayload = Omit<Partial<Pedido>, 'items'> & {
+  cobro_pos?: { clave: string; importe: number; medio: string }
   items?: (Omit<Partial<PedidoItem>, 'producto_id'> & { producto_id?: number | null })[]
 }
 
@@ -56,6 +57,7 @@ export function useCreatePedido() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pedidos'] })
+      queryClient.invalidateQueries({ queryKey: ['cuenta-corriente'] })
       queryClient.invalidateQueries({ queryKey: ['pedido_items'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
     },
@@ -103,7 +105,7 @@ export function useCambiarEstadoPedido() {
   })
 }
 
-export function usePedidoItems(params?: PedidosParams & { search?: string; enabled?: boolean; all?: boolean }) {
+export function usePedidoItems(params?: PedidosParams & { search?: string; enabled?: boolean; all?: boolean; pedido_id?: number; solo_fabricacion?: number }) {
   const { search, estados, cliente_ids, enabled = true, all = false, ...rest } = params ?? {}
   const apiParams: Record<string, any> = { ...rest }
   if (search) apiParams.q = search

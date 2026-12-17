@@ -7,9 +7,13 @@ import { useProveedores } from '@/hooks/useProveedores'
 import { useProductos } from '@/hooks/useProductos'
 import { useCreateCompra } from '@/hooks/useCompras'
 import { toast } from '@/store/toastStore'
-import { ChevronLeft, Plus, Trash2, Loader2, PackagePlus } from 'lucide-react'
+import { ArrowLeft, Plus, Trash2, Loader2, PackagePlus, Save, Truck } from 'lucide-react'
 import { formatARS } from '@/lib/cost-calculator'
 import { ProductoFormModal } from '@/components/productos/ProductoFormModal'
+import { formControl, formLabel, formPrimary, formSecondary } from '@/components/ui/formStyles'
+
+const panel = 'rounded-3xl border border-slate-200/80 bg-white p-4 card-shadow sm:p-6'
+const fieldError = 'mt-1 text-sm text-red-700'
 
 const nuevaCompraSchema = z.object({
   proveedor_id: z.coerce.number().min(1, 'Seleccioná un proveedor'),
@@ -37,7 +41,7 @@ export default function NuevaCompraPage() {
   
   const [isProductoModalOpen, setIsProductoModalOpen] = useState(false)
 
-  const { register, control, handleSubmit, watch, setValue, formState: { errors } } = useForm({
+  const { register, control, handleSubmit, watch, formState: { errors } } = useForm({
     resolver: zodResolver(nuevaCompraSchema),
     defaultValues: {
       fecha: new Date().toISOString().split('T')[0],
@@ -63,113 +67,118 @@ export default function NuevaCompraPage() {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-3">
-        <button onClick={() => navigate(-1)} className="flex h-9 w-9 items-center justify-center rounded-xl bg-white card-shadow text-slate-500 hover:text-slate-800">
-          <ChevronLeft className="h-5 w-5" />
-        </button>
-        <h2 className="text-xl font-black text-slate-800">Registrar Compra</h2>
-      </div>
+    <div className="mx-auto max-w-5xl space-y-5 pb-6">
+      <button type="button" onClick={() => navigate(-1)} className={formSecondary}>
+        <ArrowLeft aria-hidden="true" className="size-4" />
+        Volver
+      </button>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-        <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4">
-          <h3 className="mb-3 text-sm font-bold text-slate-500">Datos Principales</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+        <section aria-labelledby="compra-datos" className={panel}>
+          <h2 id="compra-datos" className="mb-4 flex items-center gap-2 text-base font-bold text-slate-800">
+            <span className="inline-flex size-9 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+              <Truck aria-hidden="true" className="size-5" />
+            </span>
+            Datos de la compra
+          </h2>
+          <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="text-xs text-slate-400 mb-1 block">Proveedor *</label>
-              <select {...register('proveedor_id')} className="w-full rounded-xl border border-slate-100 bg-slate-50/50 px-4 py-3 text-sm text-slate-800 outline-none focus:border-primary">
-                <option value="">-- Seleccionar --</option>
+              <label htmlFor="compra-proveedor" className={formLabel}>Proveedor</label>
+              <select id="compra-proveedor" {...register('proveedor_id')} aria-invalid={!!errors.proveedor_id} aria-describedby={errors.proveedor_id ? 'compra-proveedor-error' : undefined} className={formControl}>
+                <option value="">Seleccioná un proveedor</option>
                 {proveedores?.data.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
               </select>
-              {errors.proveedor_id && <p className="mt-1 text-xs text-red-400">{errors.proveedor_id.message}</p>}
+              {errors.proveedor_id && <p id="compra-proveedor-error" className={fieldError}>{errors.proveedor_id.message}</p>}
             </div>
             <div>
-              <label className="text-xs text-slate-400 mb-1 block">Fecha *</label>
-              <input type="date" {...register('fecha')} className="w-full rounded-xl border border-slate-100 bg-slate-50/50 px-4 py-3 text-sm text-slate-800 outline-none focus:border-primary" />
+              <label htmlFor="compra-fecha" className={formLabel}>Fecha</label>
+              <input id="compra-fecha" type="date" {...register('fecha')} className={formControl} />
             </div>
             <div>
-              <label className="text-xs text-slate-400 mb-1 block">Nº Comprobante</label>
-              <input {...register('numero_comprobante')} className="w-full rounded-xl border border-slate-100 bg-slate-50/50 px-4 py-3 text-sm text-slate-800 outline-none focus:border-primary" />
+              <label htmlFor="compra-comprobante" className={formLabel}>N.º de comprobante</label>
+              <input id="compra-comprobante" {...register('numero_comprobante')} className={formControl} />
             </div>
             <div>
-              <label className="text-xs text-slate-400 mb-1 block">Notas</label>
-              <input {...register('notas')} className="w-full rounded-xl border border-slate-100 bg-slate-50/50 px-4 py-3 text-sm text-slate-800 outline-none focus:border-primary" />
+              <label htmlFor="compra-notas" className={formLabel}>Notas</label>
+              <input id="compra-notas" {...register('notas')} className={formControl} />
             </div>
           </div>
-        </div>
+        </section>
 
-        <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-500">Ítems comprados</h3>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setIsProductoModalOpen(true)}
-                className="flex items-center gap-1 rounded-xl bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-400 hover:bg-slate-50/80 hover:text-slate-800 transition-colors"
-                title="Crear Nuevo Producto"
-              >
-                <PackagePlus className="h-4 w-4" /> Nuevo
-              </button>
-              <button type="button" onClick={() => append({ producto_id: 0, cantidad: 1, precio_unitario: 0 })} className="flex items-center gap-1 rounded-xl bg-primary/20 px-3 py-1.5 text-xs font-bold text-primary hover:bg-primary/30">
-                <Plus className="h-4 w-4" /> Agregar
-              </button>
-            </div>
+        <section aria-labelledby="compra-articulos" className={panel}>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 id="compra-articulos" className="text-base font-bold text-slate-800">Artículos comprados</h2>
+            <button type="button" onClick={() => setIsProductoModalOpen(true)} className={formSecondary}>
+              <PackagePlus aria-hidden="true" className="size-4" />
+              Nuevo producto
+            </button>
           </div>
 
           <div className="space-y-3">
-            {fields.map((field, i) => (
-              <div key={field.id} className="rounded-xl border border-slate-100 bg-slate-50 p-3">
-                <div className="flex items-start gap-2">
-                  <div className="flex-1 space-y-2">
-                    <select {...register(`items.${i}.producto_id`)} className="w-full rounded-lg border border-surface-card bg-slate-50/50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-primary">
-                      <option value="">-- Artículo --</option>
-                      {productos?.data.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
-                    </select>
-                    {errors.items?.[i]?.producto_id && <p className="text-[10px] text-red-400">{errors.items[i]?.producto_id?.message}</p>}
-                    
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-400">Cantidad</label>
-                        <input type="number" min={1} {...register(`items.${i}.cantidad`)} className="w-full rounded-lg border border-surface-card bg-slate-50/50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-primary" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-400">Costo unit.</label>
-                        <input type="number" step="0.01" min={0} {...register(`items.${i}.precio_unitario`)} className="w-full rounded-lg border border-surface-card bg-slate-50/50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-primary" />
-                      </div>
+            {fields.map((field, i) => {
+              const rowId = `compra-articulo-${field.id}`
+              const itemErrors = errors.items?.[i]
+              return (
+                <fieldset key={field.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:p-4">
+                  <legend className="px-1 text-sm font-semibold text-slate-700">Artículo {i + 1}</legend>
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                    <div className="col-span-2 md:col-span-1">
+                      <label htmlFor={`${rowId}-producto`} className={formLabel}>Producto</label>
+                      <select id={`${rowId}-producto`} {...register(`items.${i}.producto_id`)} aria-invalid={!!itemErrors?.producto_id} aria-describedby={itemErrors?.producto_id ? `${rowId}-producto-error` : undefined} className={formControl}>
+                        <option value={0}>Seleccioná un artículo</option>
+                        {productos?.data.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                      </select>
+                      {itemErrors?.producto_id && <p id={`${rowId}-producto-error`} className={fieldError}>{itemErrors.producto_id.message}</p>}
                     </div>
-                    <p className="text-right text-xs font-bold text-primary">
-                      Subtotal: {formatARS(Number(items[i]?.cantidad || 0) * Number(items[i]?.precio_unitario || 0))}
+                    <div>
+                      <label htmlFor={`${rowId}-cantidad`} className={formLabel}>Cantidad</label>
+                      <input id={`${rowId}-cantidad`} type="number" min={1} {...register(`items.${i}.cantidad`)} aria-invalid={!!itemErrors?.cantidad} aria-describedby={itemErrors?.cantidad ? `${rowId}-cantidad-error` : undefined} className={formControl} />
+                      {itemErrors?.cantidad && <p id={`${rowId}-cantidad-error`} className={fieldError}>{itemErrors.cantidad.message}</p>}
+                    </div>
+                    <div>
+                      <label htmlFor={`${rowId}-costo`} className={formLabel}>Costo unitario ($)</label>
+                      <input id={`${rowId}-costo`} type="number" step="0.01" min={0} {...register(`items.${i}.precio_unitario`)} aria-invalid={!!itemErrors?.precio_unitario} aria-describedby={itemErrors?.precio_unitario ? `${rowId}-costo-error` : undefined} className={formControl} />
+                      {itemErrors?.precio_unitario && <p id={`${rowId}-costo-error`} className={fieldError}>{itemErrors.precio_unitario.message}</p>}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
+                    {fields.length > 1 && (
+                      <button type="button" aria-label={`Quitar artículo ${i + 1}`} onClick={() => remove(i)} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-2 text-sm font-semibold text-red-700 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-700">
+                        <Trash2 aria-hidden="true" className="size-4" />
+                        Quitar
+                      </button>
+                    )}
+                    <p className="ml-auto text-sm font-semibold text-slate-700">
+                      Subtotal <span className="ml-1 font-bold tabular-nums text-slate-900">{formatARS(Number(items[i]?.cantidad || 0) * Number(items[i]?.precio_unitario || 0))}</span>
                     </p>
                   </div>
-                  {fields.length > 1 && (
-                    <button type="button" onClick={() => remove(i)} className="mt-1 text-red-400 hover:text-red-300">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+                </fieldset>
+              )
+            })}
           </div>
-          {errors.items && <p className="mt-2 text-xs text-red-400">{errors.items.message}</p>}
-        </div>
-
-        <div className="rounded-2xl border border-primary/30 bg-primary/10 p-4">
-          <div className="mb-4 flex items-center justify-between">
-            <span className="text-sm font-bold text-slate-500">Total de Compra</span>
-            <span className="text-2xl font-black text-primary">{formatARS(total)}</span>
-          </div>
-          <button type="submit" disabled={createCompra.isPending} className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary to-primary-dark py-3.5 text-sm font-black text-white disabled:opacity-60">
-            {createCompra.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-            Guardar Compra
+          {errors.items?.message && <p className={fieldError}>{errors.items.message}</p>}
+          <button type="button" onClick={() => append({ producto_id: 0, cantidad: 1, precio_unitario: 0 })} className={`${formSecondary} mt-4 text-primary`}>
+            <Plus aria-hidden="true" className="size-4" />
+            Agregar artículo
           </button>
-        </div>
+        </section>
+
+        <footer className={`${panel} flex flex-wrap items-center justify-between gap-4`}>
+          <div>
+            <p className="text-sm font-semibold text-slate-700">Total de la compra</p>
+            <output className="text-2xl font-bold tabular-nums text-primary">{formatARS(total)}</output>
+          </div>
+          <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
+            <button type="button" onClick={() => navigate(-1)} disabled={createCompra.isPending} className={formSecondary}>Cancelar</button>
+            <button type="submit" disabled={createCompra.isPending} className={formPrimary}>
+              {createCompra.isPending ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <Save aria-hidden="true" className="size-4" />}
+              {createCompra.isPending ? 'Guardando…' : 'Guardar compra'}
+            </button>
+          </div>
+        </footer>
       </form>
 
-      {/* Modal Alta Producto */}
-      <ProductoFormModal
-        isOpen={isProductoModalOpen}
-        onClose={() => setIsProductoModalOpen(false)}
-      />
+      <ProductoFormModal isOpen={isProductoModalOpen} onClose={() => setIsProductoModalOpen(false)} />
     </div>
   )
 }

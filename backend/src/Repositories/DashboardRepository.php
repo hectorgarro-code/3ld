@@ -58,6 +58,10 @@ class DashboardRepository
             $cuenta = new CuentaCorriente($this->db);
             $activa = $cuenta->disponible();
             $filtro = $activa ? ' AND NOT EXISTS (SELECT 1 FROM cc_aperturas a WHERE a.cliente_id = p.cliente_id)' : '';
+            if ($activa) {
+                $filtro .= ' AND NOT EXISTS (SELECT 1 FROM cc_imputaciones i JOIN cc_cobros c ON c.id = i.cobro_id
+                    WHERE i.item_id = pi.id AND c.revertido IS NULL AND c.referencia = \'Venta POS\')';
+            }
             $saldos = $activa ? array_sum(array_column($cuenta->lineas(null), 'saldo')) / 100 : 0;
             $stmtSaldoCobrar = $this->db->query(
                 "SELECT COALESCE(SUM(

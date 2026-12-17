@@ -37,9 +37,7 @@ export default function PedidosTiendaPage() {
             </button>
           ))}
         </nav>
-        <Link to="/pedidos" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:border-primary">
-          Ventas del local
-        </Link>
+
       </div>
       <label className="relative block max-w-lg">
         <span className="sr-only">Buscar pedido o cliente</span>

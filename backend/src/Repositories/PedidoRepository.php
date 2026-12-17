@@ -37,7 +37,7 @@ class PedidoRepository
             if ($cliente > 0) $cuenta->bloquearCliente($cliente);
             $consulta->execute([$id]);
             if ((int) $consulta->fetchColumn() !== $cliente) {
-                throw new \DomainException('El pedido cambió. Volvé a cargarlo.');
+                throw new \DomainException('El pedido cambiÃ³. VolvÃ© a cargarlo.');
             }
             $resultado = $cambiar($cuenta, $cliente);
             if ($propia) $this->db->commit();
@@ -139,7 +139,7 @@ class PedidoRepository
             $this->db->prepare(
                 "INSERT INTO pedido_historial
                     (pedido_id, estado_anterior, estado_nuevo, nota, usuario_id, created_at)
-                 VALUES (?, ?, ?, 'Calculado automáticamente desde ítems', ?, NOW())"
+                 VALUES (?, ?, ?, 'Calculado automÃ¡ticamente desde Ã­tems', ?, NOW())"
             )->execute([
                 $pedidoId,
                 $estadoActual,
@@ -307,17 +307,17 @@ class PedidoRepository
 
             $costoUnitario = null;
             if ($item['costo_unitario'] !== null) {
-                // Respetar costo histórico explícito (incluyendo costo cero 0.00)
+                // Respetar costo histÃ³rico explÃ­cito (incluyendo costo cero 0.00)
                 $costoUnitario = (float)$item['costo_unitario'];
             } elseif (array_key_exists('producto_precio_costo', $item) && $item['producto_precio_costo'] !== null) {
-                // Fallback al precio_costo del producto SOLO si el costo histórico es NULL
+                // Fallback al precio_costo del producto SOLO si el costo histÃ³rico es NULL
                 $costoUnitario = (float)$item['producto_precio_costo'];
             }
 
             if ($costoUnitario !== null) {
                 $costoTotal += $cantidad * $costoUnitario;
             } else {
-                // Indicar cuántos ítems no tienen costo definido, sin inventarlo
+                // Indicar cuÃ¡ntos Ã­tems no tienen costo definido, sin inventarlo
                 $itemsSinCosto++;
             }
         }
@@ -352,16 +352,31 @@ class PedidoRepository
     public function create(array $body, ?int $usuarioId): array
     {
         PedidosTienda::ensureSchema($this->db);
+        $cuenta = new CuentaCorriente($this->db);
+        $cobroPos = $body['cobro_pos'] ?? null;
+        $clienteCuenta = (int) $body['cliente_id'];
+        if ($cobroPos !== null) {
+            if (($body['origen'] ?? '') !== 'pos' || !is_array($cobroPos)
+                || !is_string($cobroPos['clave'] ?? null) || !preg_match('/^[a-f0-9-]{36}$/i', $cobroPos['clave'])
+                || !is_int($cobroPos['importe'] ?? null) || $cobroPos['importe'] <= 0 || $cobroPos['importe'] > 999999999999
+                || !in_array($cobroPos['medio'] ?? null, CuentaCorriente::MEDIOS, true)
+                || !in_array($body['estado'] ?? '', ['aprobado', 'en_produccion', 'terminado', 'entregado'], true)) {
+                throw new \DomainException('RevisÃ¡ el estado de la venta, el importe y el medio de cobro.');
+            }
+            $cuenta->instalar();
+        }
         $this->db->beginTransaction();
 
         try {
-            $numeroPedido = $this->generarNumeroPedido();
             $estadoInicial = !empty($body['estado']) ? (string) $body['estado'] : 'presupuesto';
-            $cuenta = new CuentaCorriente($this->db);
-            $clienteCuenta = (int) $body['cliente_id'];
             if ($cuenta->disponible()) $cuenta->bloquearCliente($clienteCuenta);
+            if ($cobroPos !== null && ($existente = $cuenta->pedidoDeCobro($clienteCuenta, $cobroPos['clave']))) {
+                $this->db->commit();
+                return $this->getPedidoBase($existente);
+            }
+            $numeroPedido = $this->generarNumeroPedido();
             if ($estadoInicial === 'cobrado' && $cuenta->activa($clienteCuenta)) {
-                throw new \DomainException('Registrá el cobro desde la cuenta corriente, después de crear el pedido.');
+                throw new \DomainException('RegistrÃ¡ el cobro desde la cuenta corriente, despuÃ©s de crear el pedido.');
             }
 
             $stmtPed = $this->db->prepare(
@@ -480,6 +495,7 @@ class PedidoRepository
             }
 
             $this->recalcularTotales($pedidoId);
+            if ($cobroPos !== null) $cuenta->registrarCobroPos($clienteCuenta, $pedidoId, $cobroPos, $usuarioId);
 
             if (in_array($estadoInicial, ['entregado', 'cobrado'], true)) {
                 $pStmt = $this->db->prepare("SELECT total FROM pedidos WHERE id = ?");
@@ -500,7 +516,7 @@ class PedidoRepository
                  VALUES (?, ?, 'Pedido creado', ?, NOW())"
             )->execute([$pedidoId, $estadoInicial, $usuarioId]);
 
-            if ($estadoInicial === 'entregado') $cuenta->aplicarCredito($clienteCuenta);
+            if ($estadoInicial === 'entregado' && $cobroPos === null) $cuenta->aplicarCredito($clienteCuenta);
             $this->db->commit();
 
             return $this->getPedidoBase($pedidoId);
@@ -605,7 +621,7 @@ class PedidoRepository
         $pedidoId = (int)$item['pedido_id'];
         $cantidad = array_key_exists('cantidad', $body) ? (float)$body['cantidad'] : (float)$item['cantidad'];
         if ($cantidad !== (float) $item['cantidad'] && !empty($item['stock_descontado'])) {
-            throw new \DomainException('Revertí la entrega antes de cambiar la cantidad de un artículo ya descontado.');
+            throw new \DomainException('RevertÃ­ la entrega antes de cambiar la cantidad de un artÃ­culo ya descontado.');
         }
         $precioUnit = array_key_exists('precio_unit', $body) ? (float)$body['precio_unit'] : (float)$item['precio_unit'];
         $descuentoPct = array_key_exists('descuento_pct', $body) ? (float)$body['descuento_pct'] : (float)($item['descuento_pct'] ?? 0);
@@ -782,14 +798,14 @@ class PedidoRepository
 
     private function cambiarEstadoInterno(int $id, string $nuevoEstado, ?string $nota, ?int $usuarioId, CuentaCorriente $cuenta, int $cliente): array
     {
-        $stmt = $this->db->prepare("SELECT id, estado, cliente_id, total FROM pedidos WHERE id = ?");
+        $stmt = $this->db->prepare("SELECT id, estado, cliente_id, total, mercadopago_status FROM pedidos WHERE id = ?");
         $stmt->execute([$id]);
         $pedido = $stmt->fetch();
         $activa = $cuenta->activa($cliente);
         if ($activa && $nuevoEstado === 'cobrado') {
-            throw new \DomainException('Registrá el cobro desde la cuenta corriente del cliente.');
+            throw new \DomainException('RegistrÃ¡ el cobro desde la cuenta corriente del cliente.');
         }
-        if ($activa && in_array($nuevoEstado, ['presupuesto', 'anulado'], true)) $cuenta->proteger($id);
+        if (in_array($nuevoEstado, ['presupuesto', 'anulado', 'cobrado'], true)) $cuenta->proteger($id);
 
         $propia = !$this->db->inTransaction();
         if ($propia) $this->db->beginTransaction();
@@ -824,8 +840,8 @@ class PedidoRepository
 
             foreach ($items as $item) {
                 // Legacy paid lines retain their paid state.
-                if ($activa && $item['estado'] === 'cobrado') {
-                    if ($nuevoEstado === 'anulado') throw new \DomainException('El pedido contiene artículos cobrados antes de la apertura.');
+                if ($activa && ($pedido['mercadopago_status'] ?? '') !== 'approved' && $item['estado'] === 'cobrado') {
+                    if ($nuevoEstado === 'anulado') throw new \DomainException('El pedido contiene artÃ­culos cobrados antes de la apertura.');
                     continue;
                 }
                 if ($item['estado'] !== $nuevoEstado) {
@@ -876,6 +892,18 @@ class PedidoRepository
         $where = "WHERE 1=1";
         $binds = [];
         $where .= $this->filtroOrigen($params['origen'] ?? '');
+        if (!empty($params['solo_fabricacion'])) {
+            $where .= " AND COALESCE(pr.tipo, '') <> 'comprado'
+                AND (pi.producto_id IS NOT NULL OR (
+                    COALESCE(pi.descripcion, '') NOT LIKE 'Costo de Envío:%'
+                    AND COALESCE(pi.notas, '') NOT LIKE 'Correo Arg.%'
+                ))";
+        }
+        if ((int) ($params['pedido_id'] ?? 0) > 0) {
+            $where .= ' AND pi.pedido_id = ?';
+            $binds[] = (int) $params['pedido_id'];
+        }
+
 
         if (!empty($q)) {
             $where  .= " AND (pi.descripcion LIKE ? OR pr.nombre LIKE ? OR c.nombre LIKE ? OR p.numero_pedido LIKE ?)";
@@ -906,7 +934,7 @@ class PedidoRepository
         $stmtCount->execute($binds);
         $total = (int) $stmtCount->fetchColumn();
 
-        $sql = "SELECT pi.*, COALESCE(NULLIF(pi.descripcion, ''), pr.nombre, 'Artículo sin nombre') AS producto_nombre,
+        $sql = "SELECT pi.*, COALESCE(NULLIF(pi.descripcion, ''), pr.nombre, 'ArtÃ­culo sin nombre') AS producto_nombre,
                        pr.variante AS producto_variante, pr.nombre AS producto_base_nombre,
                        pr.imagen_url AS producto_imagen_url, p.notas AS pedido_notas,
                        COALESCE(NULLIF(pi.archivo_url, ''), pr.archivo_url) AS archivo_url,
@@ -943,13 +971,16 @@ class PedidoRepository
         $stmt->execute([$itemId]);
         $item = $stmt->fetch();
 
-        if (!$item) throw new \DomainException('El artículo no existe.');
+        if (!$item) throw new \DomainException('El artÃ­culo no existe.');
         $activa = $cuenta->activa($cliente);
+        if (in_array($nuevoEstado, ['presupuesto', 'anulado', 'cobrado'], true)) {
+            $cuenta->proteger((int) $item['pedido_id'], $itemId);
+        }
         if ($activa) {
-            if ($nuevoEstado === 'cobrado' || ($item['estado'] === 'cobrado' && $nuevoEstado !== 'cobrado')) {
+            $pedido = $this->getPedidoBase((int) $item['pedido_id']);
+            if ($nuevoEstado === 'cobrado' || ($item['estado'] === 'cobrado' && ($pedido['mercadopago_status'] ?? '') !== 'approved')) {
                 throw new \DomainException('Los cobros se gestionan desde la cuenta corriente del cliente.');
             }
-            if (in_array($nuevoEstado, ['presupuesto', 'anulado'], true)) $cuenta->proteger((int) $item['pedido_id'], $itemId);
             if ($nuevoEstado === 'entregado' && $item['estado'] !== 'entregado') $cuenta->registrarEntrega($itemId);
             if ($nuevoEstado !== 'entregado' && $item['estado'] === 'entregado') $cuenta->borrarEntrega($itemId);
         }
@@ -1011,7 +1042,7 @@ class PedidoRepository
                     'tipo' => 'producto_terminado',
                     'nombre' => $producto['nombre'],
                     'cantidad' => $item['cantidad'],
-                    'accion' => 'Descontar de estantería'
+                    'accion' => 'Descontar de estanterÃ­a'
                 ];
             } else {
                 $stockDisponible = max(0, $producto['stock_actual']);
@@ -1022,7 +1053,7 @@ class PedidoRepository
                         'tipo' => 'producto_terminado',
                         'nombre' => $producto['nombre'],
                         'cantidad' => $stockDisponible,
-                        'accion' => 'Descontar de estantería'
+                        'accion' => 'Descontar de estanterÃ­a'
                     ];
                 }
 
@@ -1041,7 +1072,7 @@ class PedidoRepository
                             'tipo' => 'insumo',
                             'nombre' => $insumo['nombre'] . ' (para ' . $producto['nombre'] . ')',
                             'cantidad' => $insumo['cantidad'] * $faltante,
-                            'accion' => 'Descontar por ensamblaje automático'
+                            'accion' => 'Descontar por ensamblaje automÃ¡tico'
                         ];
                     }
                 } else {
@@ -1051,7 +1082,7 @@ class PedidoRepository
                         'cantidad' => $faltante,
                             'accion' => $producto['tipo'] === 'comprado'
                                 ? 'Stock de reventa insuficiente para entregar'
-                                : 'Cubrir con impresión a pedido'
+                                : 'Cubrir con impresiÃ³n a pedido'
                     ];
                 }
             }
@@ -1109,7 +1140,7 @@ class PedidoRepository
         $producto = $stmtProd->fetch();
         if (!$producto) return;
 
-        if (isset($padres[$productoId])) throw new \DomainException('Hay un kit que se incluye a sí mismo.');
+        if (isset($padres[$productoId])) throw new \DomainException('Hay un kit que se incluye a sÃ­ mismo.');
         if ($producto['tipo'] === 'comprado') {
             if ((float) $producto['stock_actual'] < $cantidad) {
                 throw new \DomainException('Stock insuficiente para ' . $producto['nombre'] . '.');
@@ -1118,7 +1149,7 @@ class PedidoRepository
             return;
         }
 
-        // Comprobar si el producto es un Kit o Combo con artículos componentes
+        // Comprobar si el producto es un Kit o Combo con artÃ­culos componentes
         $piezas = !empty($producto['piezas']) ? (is_string($producto['piezas']) ? json_decode($producto['piezas'], true) : $producto['piezas']) : [];
         $hasComponents = false;
         if (is_array($piezas) && !empty($piezas)) {
@@ -1127,7 +1158,7 @@ class PedidoRepository
                     $hasComponents = true;
                     $compProdId = (int)$comp['producto_id'];
                     $compQty = (float)($comp['cantidad'] ?? 1) * $cantidad;
-                    // Descontar automáticamente el stock del producto componente
+                    // Descontar automÃ¡ticamente el stock del producto componente
                     $this->aplicarAutoConsumoItem($itemId, $compProdId, $compQty, $stock, $padres + [$productoId => true]);
                 }
             }
@@ -1137,7 +1168,7 @@ class PedidoRepository
             return;
         }
 
-        // Lógica estándar para producto unitario
+        // LÃ³gica estÃ¡ndar para producto unitario
         if ($producto['stock_actual'] >= $cantidad) {
             $stock->movimiento($itemId, $productoId, -$cantidad, 'venta');
         } else {
@@ -1190,6 +1221,6 @@ class PedidoRepository
         }
 
         $this->db->prepare("UPDATE productos SET stock_actual = stock_actual + ?, updated_at = NOW() WHERE id = ?")->execute([$cantidad, $productoId]);
-        $this->db->prepare("INSERT INTO movimientos_stock (producto_id, cantidad, tipo_movimiento, notas) VALUES (?, ?, 'anulacion_venta', 'Restauración de stock')")->execute([$productoId, $cantidad]);
+        $this->db->prepare("INSERT INTO movimientos_stock (producto_id, cantidad, tipo_movimiento, notas) VALUES (?, ?, 'anulacion_venta', 'RestauraciÃ³n de stock')")->execute([$productoId, $cantidad]);
     }
 }

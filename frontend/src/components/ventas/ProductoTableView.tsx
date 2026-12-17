@@ -1,3 +1,4 @@
+import { useCobroRapido, sePuedeCobrar } from '@/components/clientes/CobroRapido'
 import { EstadoCobranza } from './EstadoCobranza'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -33,6 +34,7 @@ type SortKey = 'articulo' | 'nota' | 'cliente' | 'monto' | 'fecha' | 'fecha_est'
 
 export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
   const navigate = useNavigate()
+  const abrirCobro = useCobroRapido()
   const cambiarEstado = useCambiarEstadoItem()
   const cambiarEstadoBulk = useCambiarEstadoItemsBulk()
   const anularPedido = useAnularPedido()
@@ -232,7 +234,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-surface-elevated print:divide-slate-200">
-            {sortedItems.map(item => {
+            {sortedItems.map((item, index) => {
               const isSelected = selectedIds.includes(item.id)
               return (
                 <tr
@@ -331,13 +333,20 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                   </td>
                   <td className="px-4 py-3 text-right print:hidden" onClick={e => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1.5">
+                      {item.cliente_id && item.origen !== 'tienda' && sePuedeCobrar(item.estado, item.cobranza?.saldo) && (
+                        <button type="button" onClick={() => abrirCobro({ clienteId: item.cliente_id, pedidoId: item.pedido_id, itemId: item.id })}
+                          className="inline-flex min-h-10 items-center rounded-lg bg-primary/10 px-3 text-xs font-bold text-primary hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-primary">Cobrar</button>
+                      )}
+                      <details className="relative">
+                        <summary aria-label="Más acciones del artículo" className="grid min-h-10 min-w-10 cursor-pointer list-none place-items-center rounded-lg border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-primary">⋯</summary>
+                        <div className={cn("absolute right-0 z-20 flex min-w-40 flex-col gap-1 rounded-lg border bg-white p-1.5 shadow-lg", index > 0 && index >= sortedItems.length - 2 && "bottom-full")}>
                       <button
                         type="button"
                         title="Editar Ítem (precio, costo, cantidad, nota)"
                         onClick={() => setEditingItem(item)}
                         className="rounded-lg p-1.5 text-slate-400 hover:bg-primary/10 hover:text-primary transition-colors"
                       >
-                        <Pencil className="h-4 w-4" />
+                        <span>Editar artículo</span>
                       </button>
 
                       <button
@@ -346,7 +355,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                         onClick={() => setPedidoToAnular({ id: item.pedido_id, numero: item.numero_pedido })}
                         className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-500 transition-colors"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <span>Eliminar pedido</span>
                       </button>
 
                       <button
@@ -355,8 +364,10 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                         onClick={() => navigate(`/pedidos/${item.pedido_id}`)}
                         className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
                       >
-                        <ExternalLink className="h-4 w-4" />
+                        <span>Abrir pedido</span>
                       </button>
+                        </div>
+                      </details>
                     </div>
                   </td>
                 </tr>

@@ -8,6 +8,7 @@ import { QuickCreateModal } from './QuickCreateModal'
 import { ProductoFormModal } from '@/components/productos/ProductoFormModal'
 import { ToastContainer } from '@/components/ui/ToastContainer'
 import { Plus } from 'lucide-react'
+import { CobroRapidoProvider } from '@/components/clientes/CobroRapido'
 
 export default function AppShell() {
   const location = useLocation()
@@ -47,7 +48,7 @@ export default function AppShell() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50/50">
+    <CobroRapidoProvider><div className="flex h-screen overflow-hidden bg-slate-50/50">
       {/* Mobile Drawer Navigation */}
       <MobileDrawer
         isOpen={isMobileMenuOpen}
@@ -103,6 +104,6 @@ export default function AppShell() {
       </div>
 
       <ToastContainer />
-    </div>
+    </div></CobroRapidoProvider>
   )
 }

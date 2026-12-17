@@ -26,12 +26,15 @@ function errorMessage(error: unknown) {
   return (error as { response?: { data?: { message?: string } } }).response?.data?.message ?? 'No se pudo completar la operación. Volvé a intentar.'
 }
 
-export function CuentaCorrientePanel({ clienteId, abrirCobro = false }: { clienteId: number; abrirCobro?: boolean }) {
+export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto = false, pedidoId, itemId, onCobrado, onCancelar }: {
+  clienteId: number; abrirCobro?: boolean; compacto?: boolean; pedidoId?: number; itemId?: number;
+  onCobrado?: () => void; onCancelar?: () => void
+}) {
   const endpoint = '/clientes/' + clienteId + '/cuenta-corriente'
   const queryClient = useQueryClient()
   const [params] = useSearchParams()
-  const pedidoInicial = params.get('cobrarPedido') ?? ''
-  const itemInicial = params.get('cobrarItem') ?? ''
+  const pedidoInicial = pedidoId ? String(pedidoId) : params.get('cobrarPedido') ?? ''
+  const itemInicial = itemId ? String(itemId) : params.get('cobrarItem') ?? ''
   const { data, isPending, isError, error: errorDeCarga, refetch } = useQuery({
     queryKey: ['cuenta-corriente', clienteId],
     queryFn: async () => (await api.get<{ data: Cuenta }>(endpoint)).data.data,
@@ -98,6 +101,12 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false }: { client
   const modalidadDirecta = modo === 'pedido' || modo === 'articulo'
   const lineas = new Map(data?.lineas.map(linea => [String(linea.id), linea]))
 
+  useEffect(() => {
+    if (data?.activa && modalidadDirecta && saldoDestino > 0) {
+      setImporte(actual => actual || String(saldoDestino / 100))
+    }
+  }, [data?.activa, modalidadDirecta, saldoDestino])
+
   function abrir(event: FormEvent) {
     event.preventDefault()
     void operar(async () => {
@@ -149,17 +158,18 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false }: { client
       setReferencia('')
       setMostrarCobro(false)
       await actualizar('Cobro registrado.')
+      onCobrado?.()
     })
   }
 
   return (
     <section ref={section} id="cuenta-corriente" className="scroll-mt-6 space-y-4 rounded-2xl border border-slate-100 bg-white p-4 card-shadow">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {!compacto && <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-lg font-black text-slate-800">Cuenta corriente</h3>
         {data?.activa && <button type="button" className={buttonClass} onClick={() => { setMostrarCobro(!mostrarCobro); setPreview(undefined) }} disabled={ocupado}>
           {mostrarCobro ? 'Cerrar cobro' : 'Registrar cobro'}
         </button>}
-      </div>
+      </div>}
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       {mensaje && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{mensaje}</p>}
       {isPending && <p className="text-sm text-slate-500">Cargando cuenta corriente…</p>}
@@ -193,7 +203,7 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false }: { client
           <button className={buttonClass} disabled={ocupado || (entregados.length > 0 && !revisada)}>Activar y registrar cobro</button>
         </form>}
 
-        {data.activa && data.a_favor > 0 && data.saldo_entregado > 0 && (
+        {!compacto && data.activa && data.a_favor > 0 && data.saldo_entregado > 0 && (
           <button type="button" className={secondaryClass} disabled={ocupado} onClick={() => void operar(async () => {
             await api.post(endpoint + '/aplicar-credito')
             await actualizar('Saldo a favor imputado a las entregas pendientes más antiguas.')
@@ -237,13 +247,17 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false }: { client
             </p>)}
             <p className="text-sm">Saldo a favor generado <strong>{pesos(preview.a_favor)}</strong></p>
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={buttonClass} disabled={ocupado} onClick={confirmar}>Confirmar cobro</button>
+              {onCancelar && <button type="button" className={secondaryClass} disabled={ocupado} onClick={onCancelar}>Cancelar</button>}
               <button type="button" className={secondaryClass} disabled={ocupado} onClick={() => setPreview(undefined)}>Editar cobro</button>
+              <button type="button" className={buttonClass} disabled={ocupado} onClick={confirmar}>Confirmar cobro</button>
             </div>
-          </div> : <button className={buttonClass} disabled={ocupado}>Revisar imputación</button>}
+          </div> : <div className="flex justify-end gap-2">
+            {onCancelar && <button type="button" className={secondaryClass} disabled={ocupado} onClick={onCancelar}>Cancelar</button>}
+            <button className={buttonClass} disabled={ocupado}>Revisar imputación</button>
+          </div>}
         </form>}
 
-        {data.activa && <div className="space-y-3">
+        {!compacto && (data.activa || data.cobros.length > 0) && <div className="space-y-3">
           <details open>
             <summary className="cursor-pointer font-bold text-slate-800">Artículos con saldo ({pendientes.length})</summary>
             <ul className="divide-y divide-slate-100">

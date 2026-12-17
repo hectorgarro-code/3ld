@@ -1,8 +1,11 @@
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { X, ShoppingBag, Camera, ImagePlus, Loader2, ArrowLeft, Sparkles, CreditCard, Truck, Bot } from 'lucide-react'
+import { X, Camera, ImagePlus, Loader2, ArrowLeft, Sparkles, Bot, ClipboardList, Wallet, CreditCard, ShoppingBag, Truck } from 'lucide-react'
 import { compressImage } from '@/lib/imageUtils'
 import { toast } from '@/store/toastStore'
+import { cn } from '@/lib/utils'
+import { dialogHeader, dialogIconButton, dialogSurface } from '@/components/ui/dialogStyles'
+import { useCobroRapido } from '@/components/clientes/CobroRapido'
 
 interface QuickCreateModalProps {
   isOpen: boolean
@@ -14,15 +17,35 @@ type Step = 'select-type' | 'product-image'
 
 export function QuickCreateModal({ isOpen, onClose, onOpenProductForm }: QuickCreateModalProps) {
   const navigate = useNavigate()
+  const abrirCobro = useCobroRapido()
   const [step, setStep] = useState<Step>('select-type')
   const [isCompressing, setIsCompressing] = useState(false)
 
   const cameraInputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  if (!isOpen) return null
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const volverRef = useRef<HTMLButtonElement>(null)
+  const nuevoProductoRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (isOpen && dialog && !dialog.open) dialog.showModal()
+    if (!isOpen && dialog?.open) dialog.close()
+    return () => dialog?.close()
+  }, [isOpen])
+
+  function volverAlMenu() {
+    setStep('select-type')
+    requestAnimationFrame(() => nuevoProductoRef.current?.focus())
+  }
+
+  useEffect(() => {
+    if (step === 'product-image') volverRef.current?.focus()
+  }, [step])
 
   const handleClose = () => {
+    dialogRef.current?.close()
     setStep('select-type')
     onClose()
   }
@@ -66,7 +89,8 @@ export function QuickCreateModal({ isOpen, onClose, onOpenProductForm }: QuickCr
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+    <dialog ref={dialogRef} aria-labelledby="quick-create-title" className={cn(dialogSurface, 'max-w-lg')}
+      onCancel={event => { event.preventDefault(); handleClose() }}>
       {/* Hidden file inputs */}
       <input
         ref={cameraInputRef}
@@ -86,114 +110,59 @@ export function QuickCreateModal({ isOpen, onClose, onOpenProductForm }: QuickCr
         onChange={(e) => handleFilesSelected(e.target.files)}
       />
 
-      <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-100 overflow-hidden animate-in slide-in-from-bottom duration-300">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+        <header className={dialogHeader}>
           <div className="flex items-center gap-2">
             {step === 'product-image' && (
               <button
-                onClick={() => setStep('select-type')}
-                className="mr-1 rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+                type="button"
+                ref={volverRef}
+                onClick={volverAlMenu}
+                className={dialogIconButton}
                 aria-label="Volver"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
             )}
-            <h2 className="text-lg font-black text-slate-800">
-              {step === 'select-type' ? 'Crear Nuevo' : 'Foto del Producto'}
+            <h2 id="quick-create-title" className="text-lg font-extrabold text-slate-900">
+              {step === 'select-type' ? 'Crear nuevo' : 'Foto del producto'}
             </h2>
           </div>
           <button
+            type="button"
             onClick={handleClose}
-            className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
-            aria-label="Cerrar"
+            className={dialogIconButton}
+            aria-label="Cerrar menú Crear nuevo"
           >
             <X className="h-5 w-5" />
           </button>
-        </div>
+        </header>
 
-        {/* Content */}
-        <div className="p-6">
+        <div className="p-4 sm:p-6">
           {step === 'select-type' ? (
-            <div className="space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                ¿Qué deseas registrar hoy?
-              </p>
-
-              {/* Option 1: Venta POS */}
-              <button
-                onClick={() => {
-                  handleClose()
-                  navigate('/pos')
-                }}
-                className="w-full flex items-center gap-4 p-3.5 rounded-2xl border-2 border-slate-100 bg-slate-50/50 hover:bg-teal-50 hover:border-teal-400 transition-all text-left group"
-              >
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-md shadow-teal-500/20 group-hover:scale-105 transition-transform">
-                  <CreditCard className="h-5 w-5" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-black text-slate-800 group-hover:text-teal-600 transition-colors">
-                    Venta Rápida POS
-                  </h3>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Cobro en mostrador / facturar desde el celular
-                  </p>
-                </div>
-              </button>
-
-              {/* Option 2: Registrar Compra */}
-              <button
-                onClick={handleSelectCompra}
-                className="w-full flex items-center gap-4 p-3.5 rounded-2xl border-2 border-slate-100 bg-slate-50/50 hover:bg-amber-50 hover:border-amber-400 transition-all text-left group"
-              >
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-amber-700 text-white shadow-md shadow-amber-500/20 group-hover:scale-105 transition-transform">
-                  <Truck className="h-5 w-5" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-black text-slate-800 group-hover:text-amber-600 transition-colors">
-                    Registrar Compra
-                  </h3>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Cargar compra de insumos, materiales o reposición
-                  </p>
-                </div>
-              </button>
-
-              {/* Option 3: Nuevo Producto */}
-              <button
-                onClick={handleSelectProducto}
-                className="w-full flex items-center gap-4 p-3.5 rounded-2xl border-2 border-slate-100 bg-slate-50/50 hover:bg-secondary/5 hover:border-secondary/40 transition-all text-left group"
-              >
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-secondary to-brand-purple text-white shadow-md shadow-secondary/20 group-hover:scale-105 transition-transform">
-                  <ShoppingBag className="h-5 w-5" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-black text-slate-800 group-hover:text-secondary transition-colors">
-                    Nuevo Producto
-                  </h3>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Agregar producto escaneando o sacando fotos
-                  </p>
-                </div>
-              </button>
-
-              {/* Option 4: Cargar con IA */}
-              <button
-                onClick={handleSelectIA}
-                className="w-full flex items-center gap-4 p-3.5 rounded-2xl border-2 border-cyan-200 bg-cyan-50/50 hover:bg-cyan-100 hover:border-cyan-400 transition-all text-left group"
-              >
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-600 to-cyan-500 text-white shadow-md shadow-cyan-500/20 group-hover:scale-105 transition-transform">
-                  <Bot className="h-5 w-5" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-black text-slate-800 group-hover:text-cyan-700 transition-colors">
-                    Cargar con IA (MakerWorld)
-                  </h3>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Importar datos y fotos automáticamente con IA
-                  </p>
-                </div>
-              </button>
+            <div className="grid gap-2.5">
+              {[
+                { etiqueta: 'Nuevo pedido', detalle: 'Cargar un pedido para el taller', icono: ClipboardList, color: 'bg-gradient-to-br from-indigo-500 to-indigo-700', abrir: () => { handleClose(); navigate('/pedidos/nuevo') } },
+                { etiqueta: 'Nuevo cobro', detalle: 'Aplicar un pago a un pedido o a cuenta', icono: Wallet, color: 'bg-gradient-to-br from-violet-500 to-violet-700', abrir: () => { handleClose(); abrirCobro() } },
+                { etiqueta: 'Venta POS', detalle: 'Registrar una venta de mostrador', icono: CreditCard, color: 'bg-gradient-to-br from-teal-600 to-teal-800', abrir: () => { handleClose(); navigate('/pos') } },
+                { etiqueta: 'Nuevo producto', detalle: 'Agregar un artículo al catálogo', icono: ShoppingBag, color: 'bg-gradient-to-br from-emerald-700 to-indigo-600', abrir: handleSelectProducto },
+                { etiqueta: 'Registrar compra', detalle: 'Cargar insumos, materiales o reposición', icono: Truck, color: 'bg-gradient-to-br from-amber-600 to-orange-700', abrir: handleSelectCompra },
+                { etiqueta: 'Cargar con IA (MakerWorld)', detalle: 'Importar datos y fotos de un modelo', icono: Bot, color: 'bg-gradient-to-br from-cyan-600 to-cyan-800', abrir: handleSelectIA, importar: true },
+              ].map(({ etiqueta, detalle, icono: Icono, color, abrir, importar }) => (
+                <button key={etiqueta} type="button" onClick={abrir}
+                  ref={etiqueta === 'Nuevo producto' ? nuevoProductoRef : undefined}
+                  className={cn(
+                    'group flex min-h-[4.25rem] w-full items-center gap-3.5 rounded-2xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-4',
+                    importar ? 'border-cyan-200 bg-cyan-50/70 hover:bg-cyan-100' : 'border-slate-200/80 bg-slate-50/70 hover:border-indigo-200 hover:bg-indigo-50/60',
+                  )}>
+                  <span className={cn('grid size-10 shrink-0 place-items-center rounded-xl text-white shadow-sm sm:size-11', color)}>
+                    <Icono size={19} aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-extrabold text-slate-900">{etiqueta}</span>
+                    <span className="mt-0.5 block text-xs leading-snug text-slate-600">{detalle}</span>
+                  </span>
+                </button>
+              ))}
             </div>
           ) : (
             <div className="space-y-4">
@@ -271,7 +240,6 @@ export function QuickCreateModal({ isOpen, onClose, onOpenProductForm }: QuickCr
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </dialog>
   )
 }

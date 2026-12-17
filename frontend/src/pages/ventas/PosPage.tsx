@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useProductos } from '@/hooks/useProductos'
 import { useClientes, useCreateCliente } from '@/hooks/useClientes'
@@ -93,6 +93,9 @@ export default function PosPage() {
   const [selectedClient, setSelectedClient] = useState<Cliente>()
   const [descuentoPct, setDescuentoPct] = useState<number>(0)
   const [estadoPedido, setEstadoPedido] = useState<PedidoEstado>('aprobado')
+  const [cobrarAhora, setCobrarAhora] = useState(false)
+  const [medioCobro, setMedioCobro] = useState('efectivo')
+  const intentoCobro = useRef<{ contenido: string; clave: string } | null>(null)
   const [notasGenerales, setNotasGenerales] = useState<string>('')
 
   // Shipping (Correo Argentino) State
@@ -538,9 +541,11 @@ export default function PosPage() {
   }, [cart])
 
   const total = useMemo(() => {
-    const base = subtotal * (1 - descuentoPct / 100)
-    return base + shippingPrice
-  }, [subtotal, descuentoPct, shippingPrice])
+    const factor = 1 - descuentoPct / 100
+    const renglones = cart.map(item => item.cantidad * item.precio_unit)
+    if (shippingPrice > 0) renglones.push(shippingPrice)
+    return renglones.reduce((sum, bruto) => sum + Math.round(Math.round((bruto + Number.EPSILON) * 100) * factor + 1e-8), 0) / 100
+  }, [cart, descuentoPct, shippingPrice])
 
   // Submit POS Sale
   const handleCheckout = async () => {
@@ -558,6 +563,11 @@ export default function PosPage() {
     }
     if (includeShipping && shippingMode !== 'estimate' && (!selectedRate || !currentQuote || currentQuote.expires_at <= Date.now() / 1000)) {
       toast('Cotizá el envío con Correo Argentino antes de registrar la venta.', 'error')
+      return
+    }
+
+    if (cobrarAhora && (!['aprobado', 'en_produccion', 'terminado', 'entregado'].includes(estadoPedido) || total <= 0)) {
+      toast('Elegí un estado de pedido activo y un total mayor que cero para cobrar.', 'error')
       return
     }
 
@@ -609,9 +619,21 @@ export default function PosPage() {
         items: itemsPayload,
       }
 
-      const created = await createPedido.mutateAsync(payload)
+      const importe = Math.round(total * 100)
+      const contenido = JSON.stringify([payload, importe, medioCobro])
+      if (cobrarAhora && intentoCobro.current?.contenido !== contenido) {
+        intentoCobro.current = { contenido, clave: crypto.randomUUID() }
+      }
+      const created = await createPedido.mutateAsync({
+        ...payload,
+        ...(cobrarAhora && intentoCobro.current ? {
+          cobro_pos: { clave: intentoCobro.current.clave, importe, medio: medioCobro },
+        } : {}),
+      })
+      intentoCobro.current = null
       setCart([])
-      toast('¡Venta realizada con éxito! Reflejada en Pedidos', 'success')
+      setCobrarAhora(false)
+      toast(cobrarAhora ? 'Venta y cobro registrados' : 'Venta registrada en Pedidos', 'success')
 
       if (includeShipping && created?.id) {
         try {
@@ -1057,7 +1079,6 @@ export default function PosPage() {
                 <option value="en_produccion">En proceso</option>
                 <option value="terminado">Terminado</option>
                 <option value="entregado">Entregado</option>
-                <option value="cobrado">Cobrado</option>
                 <option value="anulado">Anulado</option>
               </select>
             </div>
@@ -1321,6 +1342,21 @@ export default function PosPage() {
             </div>
           </div>
 
+          <fieldset className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+            <legend className="px-1 font-bold">Pago</legend>
+            <label className="flex items-center gap-2"><input type="radio" name="modo-cobro-pos" checked={!cobrarAhora} onChange={() => setCobrarAhora(false)} /> Dejar pendiente</label>
+            <label className="flex items-center gap-2"><input type="radio" name="modo-cobro-pos" checked={cobrarAhora} onChange={() => setCobrarAhora(true)} /> Cobrar ahora</label>
+            {cobrarAhora && <label className="grid gap-1 font-semibold">Medio de pago
+              <select value={medioCobro} onChange={event => setMedioCobro(event.target.value)} className="rounded-lg border p-2 font-normal">
+                <option value="efectivo">Efectivo</option>
+                <option value="transferencia">Transferencia</option>
+                <option value="tarjeta">Tarjeta</option>
+                <option value="mercado_pago">Mercado Pago</option>
+                <option value="otro">Otro</option>
+              </select>
+            </label>}
+          </fieldset>
+
           {/* Checkout Button */}
           <button
             onClick={handleCheckout}
@@ -1332,7 +1368,7 @@ export default function PosPage() {
             ) : (
               <>
                 <CreditCard className="h-5 w-5" />
-                <span>Confirmar Venta ({cart.length} ítems)</span>
+                <span>{cobrarAhora ? 'Registrar venta y cobro' : 'Registrar venta'} ({cart.length} ítems)</span>
               </>
             )}
           </button>

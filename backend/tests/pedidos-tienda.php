@@ -107,9 +107,15 @@ check($tienda->aplicarPago(array_replace($pay, ['status' => 'approved', 'transac
 $approved = array_replace($pay, ['status' => 'approved']);
 check($tienda->aplicarPago($approved) !== null && $tienda->aplicarPago($approved) === null, 'La confirmación repetida acredita una sola vez');
 $detail = $pedidoRepo->findById($id);
-check($detail['estado'] === 'cobrado' && $detail['items'][0]['estado'] === 'cobrado'
+check($detail['estado'] === 'aprobado' && $detail['items'][0]['estado'] === 'aprobado'
     && (int) $db->query("SELECT stock_actual FROM productos WHERE id = {$producto}")->fetchColumn() === 8,
-    'Pago, estado por artículo y stock quedan coherentes');
+    'Pago aprobado y stock actualizado, artículo pendiente de producción');
+$db->prepare("INSERT INTO pedido_items (pedido_id, descripcion, estado, cantidad, subtotal) VALUES (?, 'Costo de Envío: Correo', 'aprobado', 1, 100)")
+    ->execute([$id]);
+$fabricar = $pedidoRepo->findAllItems(['pedido_id' => $id, 'estados' => 'aprobado', 'solo_fabricacion' => 1], 50, 0);
+check($fabricar['total'] === 1 && (int) $fabricar['data'][0]['producto_id'] === $producto,
+    'Producción incluye el artículo del pedido web pagado y omite el cargo de envío');
+$db->prepare("DELETE FROM pedido_items WHERE pedido_id = ? AND descripcion = 'Costo de Envío: Correo'")->execute([$id]);
 check($tienda->pendientes()['total'] === 1 && $tienda->pendientes()['pedidos'][0]['id'] == $id, 'La campana recibe un solo pedido pagado');
 $paid = $checkout->createPreference($request, new Response());
 check($paid->getStatusCode() === 200 && json_decode((string) $paid->getBody(), true)['data']['init_point'] === null,

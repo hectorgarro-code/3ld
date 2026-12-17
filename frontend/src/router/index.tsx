@@ -222,6 +222,10 @@ export const router = createBrowserRouter([
         ),
       },
       {
+        path: 'produccion/consolidada',
+        element: <Suspense fallback={<PageLoader />}><VentasPage key="produccion" produccion /></Suspense>,
+      },
+      {
         path: 'produccion/filamentos',
         element: (
           <Suspense fallback={<PageLoader />}>

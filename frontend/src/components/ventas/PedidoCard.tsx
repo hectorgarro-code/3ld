@@ -1,3 +1,4 @@
+import { useCobroRapido, sePuedeCobrar } from '@/components/clientes/CobroRapido'
 import { EstadoCobranza } from './EstadoCobranza'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -5,7 +6,7 @@ import { formatARS } from '@/lib/cost-calculator'
 import { formatDate, cn } from '@/lib/utils'
 import { useCambiarEstadoPedido, useAnularPedido } from '@/hooks/usePedidos'
 import { toast } from '@/store/toastStore'
-import { Trash2, AlertTriangle } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import type { Pedido, PedidoEstado } from '@/types'
 
 const estadoColors: Record<PedidoEstado, string> = {
@@ -30,6 +31,7 @@ const estadoLabels: Record<PedidoEstado, string> = {
 
 export function PedidoCard({ pedido }: { pedido: Pedido }) {
   const navigate = useNavigate()
+  const abrirCobro = useCobroRapido()
   const cambiarEstado = useCambiarEstadoPedido()
   const anularPedido = useAnularPedido()
   const [showConfirmDelete, setShowConfirmDelete] = useState(false)
@@ -95,23 +97,25 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
               {estadoLabels[pedido.estado] || pedido.estado}
             </span>
 
-            <button
-              type="button"
-              title="Borrar pedido permanentemente"
-              onClick={(e) => {
-                e.stopPropagation()
-                setShowConfirmDelete(true)
-              }}
-              className="p-2 text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 rounded-xl border border-red-200 transition-all shadow-2xs active:scale-90 print:hidden"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
+            <details className="relative print:hidden" onClick={event => event.stopPropagation()}>
+              <summary aria-label="Más acciones del pedido" className="grid min-h-10 min-w-10 cursor-pointer list-none place-items-center rounded-lg border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-primary">⋯</summary>
+              <div className="absolute right-0 z-20 grid min-w-40 gap-1 rounded-lg border bg-white p-1.5 shadow-lg">
+                <button type="button" className="p-2 text-left text-xs font-semibold hover:bg-slate-50"
+                  onClick={() => navigate('/pedidos/' + pedido.id)}>Abrir pedido</button>
+                <button type="button" className="p-2 text-left text-xs font-semibold text-red-700 hover:bg-red-50"
+                  onClick={() => setShowConfirmDelete(true)}>Eliminar pedido</button>
+              </div>
+            </details>
           </div>
         </div>
 
         <div className="flex items-center justify-between pt-1">
           <p className="text-lg font-black text-primary">{formatARS(pedido.total)}</p>
           <EstadoCobranza cobranza={pedido.cobranza} />
+          {pedido.cliente_id > 0 && sePuedeCobrar(pedido.estado, pedido.cobranza?.saldo, pedido.mercadopago_status) && (
+            <button type="button" className="rounded-lg px-2 py-1 text-xs font-bold text-primary print:hidden"
+              onClick={event => { event.stopPropagation(); abrirCobro({ clienteId: pedido.cliente_id, pedidoId: pedido.id }) }}>Cobrar</button>
+          )}
           <p className="text-xs text-slate-400">{formatDate(pedido.created_at)}</p>
         </div>
 

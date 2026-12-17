@@ -1,3 +1,4 @@
+import { useCobroRapido, sePuedeCobrar } from '@/components/clientes/CobroRapido'
 import { EstadoCobranza } from '@/components/ventas/EstadoCobranza'
 import { useState } from 'react'
 import { PedidoTiendaFicha } from '@/components/ventas/PedidoTiendaFicha'
@@ -46,6 +47,7 @@ const estadoColors: Record<PedidoEstado, string> = {
 export default function PedidoDetailPage() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const abrirCobro = useCobroRapido()
   const { data: pedido, isLoading } = usePedido(id)
   const cambiarEstado = useCambiarEstadoPedido()
   const anularPedido = useAnularPedido()
@@ -181,11 +183,11 @@ export default function PedidoDetailPage() {
             </>
           )}
 
-          {pedido.cliente_id > 0 && !['presupuesto', 'anulado', 'cobrado'].includes(pedido.estado) && pedido.mercadopago_status !== 'approved' && (
-            <Link className="rounded-xl bg-primary px-3 py-1.5 text-xs font-bold text-white print:hidden"
-              to={'/clientes/' + pedido.cliente_id + '?cobrarPedido=' + pedido.id + '#cuenta-corriente'}>
-              Registrar cobro
-            </Link>
+          {pedido.cliente_id > 0 && sePuedeCobrar(pedido.estado, pedido.cobranza?.saldo, pedido.mercadopago_status) && (
+            <button type="button" className="rounded-xl bg-primary px-3 py-1.5 text-xs font-bold text-white print:hidden"
+              onClick={() => abrirCobro({ clienteId: pedido.cliente_id, pedidoId: pedido.id })}>
+              Cobrar
+            </button>
           )}
 
           <select
@@ -255,12 +257,16 @@ export default function PedidoDetailPage() {
 
       {pedido.estado !== 'anulado' && (
         <details id="envio" open={window.location.hash === '#envio' || undefined} className="rounded-2xl border border-slate-200 bg-white print:hidden">
-          <summary className="cursor-pointer p-4 font-bold text-slate-800">Datos de envío y rótulo</summary>
+          <summary className="cursor-pointer p-4 font-bold text-slate-800">Preparar envío y rótulo</summary>
           <ShipmentPanel key={pedido.id} orderId={pedido.id} />
         </details>
       )}
 
-      <EstadoCobranza cobranza={pedido.cobranza} />
+      <div className="flex flex-wrap items-center gap-3">
+        <EstadoCobranza cobranza={pedido.cobranza} />
+        {pedido.mercadopago_status === 'approved' && <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">Pago acreditado</span>}
+        <Link to={'/produccion/consolidada?pedido=' + pedido.id} className="text-sm font-semibold text-primary print:hidden">Ver producción del pedido</Link>
+      </div>
 
       {/* Estado stepper */}
       {pedido.estado !== 'anulado' && (
@@ -330,12 +336,11 @@ export default function PedidoDetailPage() {
                       {item.producto?.nombre ?? item.producto_nombre ?? item.descripcion ?? item.descripcion_custom ?? 'Ítem'}
                     </p>
                     <EstadoCobranza cobranza={item.cobranza} />
-                    {pedido.cliente_id > 0 && pedido.estado !== 'anulado' && !['presupuesto', 'anulado', 'cobrado'].includes(item.estado)
-                      && pedido.mercadopago_status !== 'approved' && item.cobranza?.estado !== 'cobrado' && (
-                      <Link className="text-xs font-semibold text-primary print:hidden"
-                        to={'/clientes/' + pedido.cliente_id + '?cobrarPedido=' + pedido.id + '&cobrarItem=' + item.id + '#cuenta-corriente'}>
-                        Imputar cobro
-                      </Link>
+                    {pedido.cliente_id > 0 && pedido.estado !== 'anulado' && sePuedeCobrar(item.estado, item.cobranza?.saldo, pedido.mercadopago_status) && (
+                      <button type="button" className="text-xs font-semibold text-primary print:hidden"
+                        onClick={() => abrirCobro({ clienteId: pedido.cliente_id, pedidoId: pedido.id, itemId: item.id })}>
+                        Cobrar
+                      </button>
                     )}
                     {(item.archivo_url || item.producto?.archivo_url) && (
                       <a

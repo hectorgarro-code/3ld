@@ -12,9 +12,12 @@ const PAGE_TITLES: Record<string, string> = {
   '/cobranzas': 'Cobranzas',
   '/productos': 'Productos',
   '/produccion': 'Producción',
+  '/produccion/consolidada': 'Producción consolidada',
+  '/pedidos/envios': 'Envío manual',
   '/produccion/filamentos': 'Filamentos',
   '/produccion/impresoras': 'Impresoras',
   '/compras': 'Compras',
+  '/compras/nueva': 'Registrar compra',
   '/proveedores': 'Proveedores',
 }
 
@@ -29,6 +32,7 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
   const getTitle = () => {
     const path = location.pathname
     if (PAGE_TITLES[path]) return PAGE_TITLES[path]
+    if (path.startsWith('/pedidos/envios/')) return 'Envío manual'
     if (path.startsWith('/pedidos/')) return 'Detalle de Pedido'
     if (path.startsWith('/clientes/')) return 'Detalle de Cliente'
     if (path.startsWith('/compras/')) return 'Detalle de Compra'

@@ -40,6 +40,9 @@ export function PedidoTiendaFicha({ pedido }: { pedido: Pedido }) {
         {pedido.atendido_at && <p className="text-sm font-semibold text-emerald-700">Atendido el {formatDateTime(pedido.atendido_at)}</p>}
       </div>
       {atender.isError && <p role="alert" className="text-sm text-rose-700">No se pudo marcar este pedido. Volvé a intentar.</p>}
+      {pedido.estado === 'cobrado' && pagado && <p className="rounded-lg bg-slate-100 p-2 text-sm text-slate-800">
+        Este pedido usa el estado histórico Cobrado. Si todavía falta fabricarlo, pasalo a Pedido para incluirlo en Producción.
+      </p>}
       {pedido.estado === 'anulado' && pagado && <p className="rounded-lg bg-amber-100 p-2 text-sm font-bold text-amber-900">Revisar el cobro de este pedido anulado.</p>}
       {Number(pedido.stock_pendiente) === 1 && <p className="rounded-lg bg-amber-100 p-2 text-sm font-bold text-amber-900">Pago acreditado. El registro de inventario requiere revisión.</p>}
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

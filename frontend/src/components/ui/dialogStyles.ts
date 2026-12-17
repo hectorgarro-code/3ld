@@ -1,0 +1,3 @@
+export const dialogSurface = 'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto overscroll-contain rounded-3xl border border-slate-200/70 bg-white text-slate-800 shadow-2xl backdrop:bg-slate-900/60 backdrop:backdrop-blur-sm'
+export const dialogHeader = 'sticky top-0 z-10 flex min-h-16 items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-2 sm:px-6'
+export const dialogIconButton = 'inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
