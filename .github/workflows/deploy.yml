@@ -1,15 +1,24 @@
-name: Deploy Sistema 3LD to Hostinger FTP
+name: Deploy 3LD to Hostinger
 
 on:
   push:
     branches:
       - main
       - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-3ld-production
+  cancel-in-progress: false
 
 jobs:
   web-deploy:
-    name: Build & Deploy via FTP
+    name: Build, publish and verify
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: 🚚 Get latest code
@@ -47,41 +56,76 @@ jobs:
           cp -r backend/* deploy_dist/backend/
           rm -f deploy_dist/backend/public/check_db.php deploy_dist/backend/public/phpver.php
           mkdir -p deploy_dist/backend/public/uploads
+          printf '%s\n' "$GITHUB_SHA" > deploy_dist/backend/release.txt
 
-      - name: 🧹 Clean FTP Hostname
-        run: |
-          CLEAN_HOST=$(echo "${{ secrets.FTP_SERVER }}" | sed -e 's|^[a-z]*://||' -e 's|/.*$||' -e 's/[[:space:]]//g')
-          echo "FTP_CLEAN_HOST=$CLEAN_HOST" >> $GITHUB_ENV
+      - name: Check for secrets before deployment
+        run: node scripts/check-deploy-secrets.mjs --tracked deploy_dist
+
+      - name: 📂 Sync Files via FTP to Hostinger Subdomain (sistema.3ld.com.ar)
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ vars.FTP_TLS_HOST || 'srv651.hstgr.io' }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          port: ${{ vars.FTP_TLS_PORT || 21 }}
+          protocol: ftps
+          security: strict
+          timeout: 60000
+          local-dir: ./deploy_dist/
+          server-dir: ./sistema/
+          dangerous-clean-slate: false
+          # Preservar la configuración de ejecución y los archivos de usuario en Hostinger.
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/.env*
+            **/*.log
+            **/*.sql
+            **/*.key
+            **/*.pem
+            **/*.zip
+            **/*.rar
+            **/backend/tests/**
+            **/backend/config/config.php
+            **/backend/config/config.local.php.example
+            **/backend/config/config.local.php
+            **/backend/config/mercadopago.json
+            **/mercadopago.json
+            **/backend/public/uploads/**
+            **/backend/public/uploads
+
+      - name: Verify the ERP in production
+        run: node scripts/verify-deploy.mjs https://sistema.3ld.com.ar deploy_dist "$GITHUB_SHA"
 
       - name: 📂 Sync Files via FTP to Hostinger
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
-          server: ${{ env.FTP_CLEAN_HOST }}
+          server: ${{ vars.FTP_TLS_HOST || 'srv651.hstgr.io' }}
           username: ${{ secrets.FTP_USERNAME }}
           password: ${{ secrets.FTP_PASSWORD }}
-          port: ${{ secrets.FTP_PORT || 21 }}
+          port: ${{ vars.FTP_TLS_PORT || 21 }}
+          protocol: ftps
+          security: strict
+          timeout: 60000
           local-dir: ./deploy_dist/
           server-dir: ./
           dangerous-clean-slate: false
+          # Preservar la configuración de ejecución y los archivos de usuario en Hostinger.
           exclude: |
+            **/.git*
+            **/.git*/**
+            **/.env*
+            **/*.log
+            **/*.sql
+            **/*.key
+            **/*.pem
+            **/*.zip
+            **/*.rar
+            **/backend/tests/**
+            **/backend/config/config.php
+            **/backend/config/config.local.php.example
             **/backend/config/config.local.php
             **/backend/config/mercadopago.json
             **/mercadopago.json
             **/backend/public/uploads/**
-
-      - name: 📂 Sync Files via FTP to Hostinger Subdomain (sistema.3ld.com.ar)
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        continue-on-error: true
-        with:
-          server: ${{ env.FTP_CLEAN_HOST }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          port: ${{ secrets.FTP_PORT || 21 }}
-          local-dir: ./deploy_dist/
-          server-dir: ./sistema/
-          dangerous-clean-slate: false
-          exclude: |
-            **/backend/config/config.local.php
-            **/backend/config/mercadopago.json
-            **/mercadopago.json
-            **/backend/public/uploads/**
+            **/backend/public/uploads
