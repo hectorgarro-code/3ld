@@ -55,6 +55,8 @@ jobs:
           mkdir -p deploy_dist/backend
           cp -r backend/* deploy_dist/backend/
           rm -f deploy_dist/backend/public/check_db.php deploy_dist/backend/public/phpver.php
+          # La documentación de php-jwt contiene una clave de ejemplo y no se sirve en producción.
+          rm -f deploy_dist/backend/vendor/firebase/php-jwt/README.md
           mkdir -p deploy_dist/backend/public/uploads
           printf '%s\n' "$GITHUB_SHA" > deploy_dist/backend/release.txt
 
