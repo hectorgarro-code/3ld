@@ -4,7 +4,7 @@ import { usePedidos, usePedidoItems } from '@/hooks/usePedidos'
 import { useClientes } from '@/hooks/useClientes'
 import { useFilterStore } from '@/store/filterStore'
 import { cn } from '@/lib/utils'
-import { Search, Package, Layers, Printer, Users } from 'lucide-react'
+import { Search, Package, Layers, Printer, Users, Factory } from 'lucide-react'
 import type { PedidoEstado } from '@/types'
 import { ProductoTableView } from '@/components/ventas/ProductoTableView'
 import { PedidoCard } from '@/components/ventas/PedidoCard'
@@ -25,8 +25,7 @@ const ESTADOS: { value: PedidoEstado; label: string; color: string }[] = [
 export default function VentasPage({ produccion = false }: { produccion?: boolean }) {
   const [params] = useSearchParams()
   const pedidoFiltrado = produccion ? Number(params.get('pedido')) || undefined : undefined
-  const [vistaPedidos, setVista] = useState<'producto' | 'pedido'>('producto')
-  const vista = produccion ? 'produccion' : vistaPedidos
+  const vista = produccion ? 'produccion' : params.get('vista') === 'pedido' ? 'pedido' : 'producto'
   const [origen, setOrigen] = useState<'no_tienda' | 'local' | 'sin_confirmar'>('no_tienda')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -123,29 +122,26 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
       </div>
 
       <div className="flex flex-col sm:flex-row gap-4 print-hidden justify-between items-start sm:items-center">
-        {/* View Toggle */}
-        {!produccion && <div className="flex w-full flex-wrap gap-1 rounded-xl bg-white card-shadow p-1 sm:w-auto">
-          <button
-            onClick={() => setVista('producto')}
-            className={cn(
-              'flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold transition-all',
-              vista === 'producto' ? 'bg-primary text-white' : 'text-slate-500 hover:text-primary hover:bg-slate-50'
-            )}
-          >
-            <Layers className="h-4 w-4" />
-            Por Producto
-          </button>
-          <button
-            onClick={() => setVista('pedido')}
-            className={cn(
-              'flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold transition-all',
-              vista === 'pedido' ? 'bg-primary text-white' : 'text-slate-500 hover:text-primary hover:bg-slate-50'
-            )}
-          >
-            <Package className="h-4 w-4" />
-            Por Pedido
-          </button>
-        </div>}
+        <nav aria-label="Vistas de ventas y producción" className="flex w-full flex-wrap gap-1 rounded-xl bg-white card-shadow p-1 sm:w-auto">
+          {[
+            { id: 'producto', label: 'Por Producto', to: '/pedidos', Icon: Layers },
+            { id: 'pedido', label: 'Por Pedido', to: '/pedidos?vista=pedido', Icon: Package },
+            { id: 'produccion', label: 'Producción consolidada', to: pedidoFiltrado ? `/produccion/consolidada?${params}` : '/produccion/consolidada', Icon: Factory },
+          ].map(({ id, label, to, Icon }) => (
+            <Link
+              key={id}
+              to={to}
+              aria-current={vista === id ? 'page' : undefined}
+              className={cn(
+                'flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+                vista === id ? 'bg-primary text-white' : 'text-slate-500 hover:bg-slate-50 hover:text-primary',
+              )}
+            >
+              <Icon aria-hidden="true" className="size-4 shrink-0" />
+              {label}
+            </Link>
+          ))}
+        </nav>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!produccion && <Link to="/pedidos/nuevo" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white hover:bg-primary-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Nuevo pedido</Link>}
           <details className="relative z-30">
