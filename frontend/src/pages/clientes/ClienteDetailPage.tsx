@@ -102,19 +102,7 @@ export default function ClienteDetailPage() {
         </button>
       </div>
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="rounded-2xl border border-brand-green/30 bg-brand-green/10 p-4 text-center">
-          <p className="text-xs text-slate-500">Total Compras</p>
-          <p className="text-xl font-black text-brand-green">
-            {formatARS(cliente.total_compras ?? 0)}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-secondary/30 bg-secondary/10 p-4 text-center">
-          <p className="text-xs text-slate-500">Pedidos</p>
-          <p className="text-xl font-black text-secondary">{cliente.cantidad_pedidos ?? 0}</p>
-        </div>
-      </div>
+      <CuentaCorrientePanel key={cliente.id} clienteId={cliente.id} />
 
       {/* Info */}
       <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4 space-y-3">
@@ -158,12 +146,10 @@ export default function ClienteDetailPage() {
         )}
       </div>
 
-      <CuentaCorrientePanel key={cliente.id} clienteId={cliente.id} />
-
       {/* Recent pedidos */}
       <div className="rounded-2xl border border-slate-100 bg-white card-shadow p-4">
         <h3 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
-          Pedidos recientes
+          Pedidos recientes <span className="ml-1 normal-case text-slate-500">({cliente.cantidad_pedidos ?? 0} en total)</span>
         </h3>
         {pedidosCliente.length > 0 ? (
           <div className="space-y-2">

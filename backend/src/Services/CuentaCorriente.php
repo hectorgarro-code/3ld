@@ -191,7 +191,17 @@ final class CuentaCorriente
             if ($linea['estado'] === 'entregado') $entregado += $linea['saldo'];
             else $porEntregar += $linea['saldo'];
         }
-        return ['activa' => $this->activa($clienteId), 'lineas' => array_values($lineas), 'cobros' => $cobros,
+        $ventas = $this->db->prepare("SELECT COALESCE(SUM(ROUND(p.total * 100)), 0) FROM pedidos p
+            WHERE p.cliente_id = ? AND p.estado IN ('aprobado','en_produccion','terminado','entregado','cobrado')");
+        $ventas->execute([$clienteId]);
+        $pendiente = $this->db->prepare("SELECT COALESCE(SUM(ROUND(i.subtotal * (1 - COALESCE(p.descuento_pct, 0) / 100)
+                * (1 + COALESCE(p.impuesto_pct, 0) / 100) * 100)), 0)
+            FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id
+            WHERE p.cliente_id = ? AND p.estado NOT IN ('anulado','cancelado')
+              AND i.estado IN ('aprobado','en_produccion','terminado')");
+        $pendiente->execute([$clienteId]);
+        return ['ventas_total' => (int) $ventas->fetchColumn(), 'total_por_entregar' => (int) $pendiente->fetchColumn(),
+            'activa' => $this->activa($clienteId), 'lineas' => array_values($lineas), 'cobros' => $cobros,
             'saldo_entregado' => $entregado, 'saldo_por_entregar' => $porEntregar, 'a_favor' => $aFavor];
     }
 
@@ -210,8 +220,13 @@ final class CuentaCorriente
                 }
                 $save->execute([$id, $item['pedido_id'], $item['saldo'], $item['saldo'] - $row['saldo']]);
             }
-            $this->db->prepare('INSERT INTO cc_aperturas (cliente_id, usuario_id) VALUES (?, ?)')->execute([$clienteId, $usuario]);
+            $this->guardarApertura($clienteId, $usuario);
         });
+    }
+
+    private function guardarApertura(int $clienteId, ?int $usuario): void
+    {
+        $this->db->prepare('INSERT INTO cc_aperturas (cliente_id, usuario_id) VALUES (?, ?)')->execute([$clienteId, $usuario]);
     }
 
     public static function repartir(array $lineas, int $importe, array $directas, bool $automatico): array
@@ -254,18 +269,25 @@ final class CuentaCorriente
         $referencia = trim((string) ($body['referencia'] ?? ''));
         if (mb_strlen($referencia) > 250) throw new DomainException('La referencia admite hasta 250 caracteres.');
         $preview = ($body['preview'] ?? false) === true;
-        $procesar = function () use ($clienteId, $clave, $importe, $medio, $fecha, $referencia, $directas, $automatico, $body, $usuario, $preview) {
-            if (!$this->activa($clienteId)) throw new DomainException('Primero confirmá el saldo inicial del cliente.');
+        $usarSaldosActuales = ($body['usar_saldos_actuales'] ?? false) === true;
+        $procesar = function () use ($clienteId, $clave, $importe, $medio, $fecha, $referencia, $directas, $automatico, $body, $usuario, $preview, $usarSaldosActuales) {
             if (!$preview) {
                 $stmt = $this->db->prepare('SELECT id FROM cc_cobros WHERE cliente_id = ? AND clave = ?');
                 $stmt->execute([$clienteId, $clave]);
                 if ($existente = $stmt->fetchColumn()) return ['id' => (int) $existente];
             }
+            $apertura = !$this->activa($clienteId);
+            if ($apertura && !$usarSaldosActuales) throw new DomainException('Primero confirmá el saldo inicial del cliente.');
             $lineas = $this->lineas($clienteId, !$preview);
             $resultado = self::repartir($lineas, $importe, $directas, $automatico);
-            $firma = hash('sha256', json_encode([$clave, $importe, $medio, $fecha, $referencia, $resultado], JSON_THROW_ON_ERROR));
-            if ($preview) return $resultado + ['confirmacion' => $firma];
+            $version = [$clave, $importe, $medio, $fecha, $referencia, $resultado];
+            if ($usarSaldosActuales) {
+                $version[] = $apertura ? array_map(static fn($linea) => [$linea['estado'], $linea['saldo']], $lineas) : null;
+            }
+            $firma = hash('sha256', json_encode($version, JSON_THROW_ON_ERROR));
+            if ($preview) return $resultado + ['confirmacion' => $firma, 'orden_imputacion' => array_keys($resultado['aplicaciones'])];
             if (($body['confirmacion'] ?? '') !== $firma) throw new DomainException('Cambió el reparto. Volvé a revisar la vista previa.');
+            if ($apertura) $this->guardarApertura($clienteId, $usuario);
             $this->db->prepare('INSERT INTO cc_cobros (cliente_id, clave, importe, medio, fecha, referencia, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
                 ->execute([$clienteId, $clave, $importe, $medio, $fecha, $referencia, $usuario]);
             $id = (int) $this->db->lastInsertId();

@@ -118,6 +118,56 @@ try {
     $ventaActiva = $repo->create($pos, null);
     check($ventaActiva['estado'] === 'aprobado' && $cuenta->resumen(1)['saldo_entregado'] === 7000,
         'El POS guarda juntos la venta y el cobro de una cuenta activa');
+    $db->exec("INSERT INTO clientes (id,nombre) VALUES (3,'Cobro automático')");
+    $db->exec("INSERT INTO pedidos (id,numero_pedido,cliente_id,estado,impuesto_pct,total,fecha_entrega_real,mercadopago_status)
+        VALUES (70,'FIFO-NEW',3,'entregado',0,200000,'2026-01-05',NULL),
+               (80,'FIFO-OLD',3,'entregado',0,200000,'2026-01-02',NULL),
+               (90,'FIFO-PENDING',3,'aprobado',0,150000,NULL,'approved'),
+               (100,'FIFO-LEGACY',3,'cobrado',0,80000,NULL,NULL),
+               (110,'FIFO-NO-SALE',3,'presupuesto',0,50000,NULL,NULL)");
+    $db->exec("INSERT INTO pedido_items (id,pedido_id,descripcion,estado,precio_unit,subtotal)
+        VALUES (70,70,'Entrega reciente','entregado',200000,200000), (80,80,'Entrega antigua','entregado',200000,200000),
+               (90,90,'Pedido web pagado a fabricar','aprobado',150000,150000), (100,100,'Cobrado histórico','cobrado',80000,80000),
+               (110,110,'Presupuesto','presupuesto',50000,50000)");
+
+    $estado = $cuenta->resumen(3);
+    check($estado['ventas_total'] === 63000000 && $estado['total_por_entregar'] === 15000000
+        && $estado['saldo_entregado'] === 40000000, 'Resumen distingue ventas, producción por entregar y deuda entregada');
+
+    $primero = ['clave' => 'c50bb939-8095-4c22-81a9-e5039b1b4700', 'fecha' => '2026-12-17',
+        'medio' => 'transferencia', 'importe' => 28000000, 'automatico' => true, 'usar_saldos_actuales' => true];
+    $vistaPrevia = $cuenta->cobrar(3, $primero + ['preview' => true], 8);
+    check($vistaPrevia['aplicaciones'] === [80 => 20000000, 70 => 8000000]
+        && $vistaPrevia['orden_imputacion'] === [80, 70] && !$cuenta->activa(3) && $cuenta->resumen(3)['cobros'] === [],
+        'La vista previa de $280.000 aplica por fecha de entrega, sin activar ni cobrar');
+
+    try {
+        $cuenta->cobrar(3, $primero + ['confirmacion' => 'incorrecta'], 8);
+        throw new RuntimeException('Se aceptó una confirmación inválida');
+    } catch (DomainException) {
+        check(!$cuenta->activa(3), 'Una confirmación inválida no activa la cuenta');
+    }
+    $db->exec("UPDATE pedido_items SET subtotal = 210000 WHERE id = 70");
+    try {
+        $cuenta->cobrar(3, $primero + ['confirmacion' => $vistaPrevia['confirmacion']], 8);
+        throw new RuntimeException('Se aceptó un saldo inicial que cambió');
+    } catch (DomainException) {
+        check(!$cuenta->activa(3), 'Un cambio de saldo invalida la apertura aunque no cambie el reparto');
+    }
+
+    $vistaPrevia = $cuenta->cobrar(3, $primero + ['preview' => true], 8);
+    $confirmado = $primero + ['confirmacion' => $vistaPrevia['confirmacion']];
+    $nuevoCobro = $cuenta->cobrar(3, $confirmado, 8)['id'];
+    $estado = $cuenta->resumen(3);
+    check($estado['activa'] && $estado['saldo_entregado'] === 13000000 && $estado['a_favor'] === 0
+        && $cuenta->cobrar(3, $confirmado, 8)['id'] === $nuevoCobro && count($estado['cobros']) === 1,
+        'La primera confirmación abre y cobra en una sola operación, con saldo parcial y sin duplicar');
+
+    $segundo = array_replace($primero, ['clave' => '137d340d-bee9-43a0-9684-3c562064c5e6', 'importe' => 16000000, 'usar_saldos_actuales' => false]);
+    $vistaPrevia = $cuenta->cobrar(3, $segundo + ['preview' => true], 8);
+    check($vistaPrevia['aplicaciones'] === [70 => 13000000] && $vistaPrevia['a_favor'] === 3000000,
+        'Si el importe supera la deuda entregada, el excedente queda a favor');
+
 } finally {
     $server->exec('DROP DATABASE ' . $name);
 }

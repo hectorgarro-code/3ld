@@ -7,13 +7,21 @@ import { formatARS } from '@/lib/cost-calculator'
 type Linea = { id: number; pedido_id: number; numero_pedido: string; descripcion: string; estado: string; fecha: string; importe: number; aplicado: number; saldo: number }
 type Imputacion = { item_id: number; pedido_id: number; numero_pedido: string | null; importe: number }
 type Cobro = { id: number; fecha: string; importe: number; medio: string; referencia: string | null; sin_imputar: number; revertido: string | null; motivo_reversion: string | null; imputaciones: Imputacion[] }
-type Cuenta = { activa: boolean; lineas: Linea[]; cobros: Cobro[]; saldo_entregado: number; saldo_por_entregar: number; a_favor: number }
-type Preview = { aplicaciones: Record<string, number>; a_favor: number; confirmacion: string }
+type Cuenta = { ventas_total: number; total_por_entregar: number; activa: boolean; lineas: Linea[]; cobros: Cobro[]; saldo_entregado: number; saldo_por_entregar: number; a_favor: number }
+type Preview = { aplicaciones: Record<string, number>; a_favor: number; confirmacion: string; orden_imputacion?: number[] }
 type Modo = 'automatico' | 'pedido' | 'articulo' | 'favor'
 
 const medios = { efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta', mercado_pago: 'Mercado Pago', otro: 'Otro' }
 const pesos = (centavos: number) => formatARS(centavos / 100)
 const centavos = (input: string) => Math.round(Number(input) * 100)
+function importeEnCentavos(input: string) {
+  const valor = input.trim()
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(valor)) {
+    return centavos(valor.replace(/\./g, '').replace(',', '.'))
+  }
+  return /^\d+([.,]\d{1,2})?$/.test(valor) ? centavos(valor.replace(',', '.')) : NaN
+}
+
 const inputClass = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm'
 const buttonClass = 'rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white disabled:opacity-50'
 const secondaryClass = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50'
@@ -41,6 +49,7 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
   })
   const [saldos, setSaldos] = useState<Record<number, string>>({})
   const [revisada, setRevisada] = useState(false)
+  const [revisarApertura, setRevisarApertura] = useState(false)
   const [mostrarCobro, setMostrarCobro] = useState(abrirCobro || Boolean(pedidoInicial || itemInicial))
   const [modo, setModo] = useState<Modo>(itemInicial ? 'articulo' : pedidoInicial ? 'pedido' : 'automatico')
   const [pedido, setPedido] = useState(pedidoInicial)
@@ -60,14 +69,15 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
   const [error, setError] = useState('')
   const section = useRef<HTMLElement>(null)
   const campoImporte = useRef<HTMLInputElement>(null)
+  const puedeIngresarCobro = Boolean(data && mostrarCobro && (!revisarApertura || data.activa))
 
   useEffect(() => {
     if (!isPending && window.location.hash === '#cuenta-corriente') section.current?.scrollIntoView({ block: 'start' })
   }, [isPending, pedidoInicial, itemInicial])
 
   useEffect(() => {
-    if (mostrarCobro && data?.activa) campoImporte.current?.focus()
-  }, [mostrarCobro, data?.activa])
+    if (puedeIngresarCobro) campoImporte.current?.focus()
+  }, [puedeIngresarCobro])
 
   async function operar(action: () => Promise<void>) {
     setOcupado(true)
@@ -93,6 +103,7 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
     setMensaje(mensaje)
   }
 
+  const importeTotal = importeEnCentavos(importe)
   const pendientes = data?.lineas.filter(linea => linea.saldo > 0) ?? []
   const entregados = pendientes.filter(linea => linea.estado === 'entregado')
   const pedidos = new Map(pendientes.map(linea => [String(linea.pedido_id), linea.numero_pedido]))
@@ -123,7 +134,12 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
 
   function preparar(event: FormEvent) {
     event.preventDefault()
-    const total = centavos(importe)
+    const total = importeTotal
+    if (!Number.isSafeInteger(total) || total <= 0 || total > 999999999999) {
+      setError('Ingresá un importe válido en pesos, por ejemplo 280.000 o 280000.')
+      campoImporte.current?.focus()
+      return
+    }
     let restante = directo === '' ? Math.min(total, saldoDestino) : centavos(directo)
     if (modalidadDirecta && (restante <= 0 || restante > total || restante > saldoDestino || !destino.length)) {
       setError('Elegí un destino con saldo e indicá un importe que no lo supere.')
@@ -140,6 +156,7 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
     }
     const body = {
       clave: crypto.randomUUID(), importe: total, fecha, medio, referencia, directas,
+      usar_saldos_actuales: data?.activa === false,
       automatico: modo === 'automatico' || (modalidadDirecta && restoAutomatico),
     }
     void operar(async () => {
@@ -166,7 +183,7 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
     <section ref={section} id="cuenta-corriente" className="scroll-mt-6 space-y-4 rounded-2xl border border-slate-100 bg-white p-4 card-shadow">
       {!compacto && <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-lg font-black text-slate-800">Cuenta corriente</h3>
-        {data?.activa && <button type="button" className={buttonClass} onClick={() => { setMostrarCobro(!mostrarCobro); setPreview(undefined) }} disabled={ocupado}>
+        {data && <button type="button" className={buttonClass} onClick={() => { setMostrarCobro(!mostrarCobro); setPreview(undefined) }} disabled={ocupado}>
           {mostrarCobro ? 'Cerrar cobro' : 'Registrar cobro'}
         </button>}
       </div>}
@@ -180,15 +197,21 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
       {data && <>
         <div className="grid gap-2 sm:grid-cols-3">
           {[
-            ['Entregado por cobrar', data.saldo_entregado],
-            ['Pendiente en pedidos por entregar', data.saldo_por_entregar],
-            ['Saldo a favor', data.a_favor],
+            ['Ventas totales', data.ventas_total],
+            ['Pendiente de entrega', data.total_por_entregar],
+            ['Saldo por cobrar · Entregado', data.saldo_entregado],
           ].map(([label, amount]) => <div key={label} className="rounded-xl bg-slate-50 p-3">
-            <p className="text-xs font-semibold text-slate-600">{label}</p><p className="text-lg font-black text-slate-900">{pesos(Number(amount))}</p>
+            <p className="text-xs font-semibold text-slate-600">{label}</p><p className="text-lg font-black text-slate-900">{amount == null ? '—' : pesos(Number(amount))}</p>
           </div>)}
         </div>
 
-        {!data.activa && <form className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4" onSubmit={abrir}>
+        {data.a_favor > 0 && <p className="text-sm font-semibold text-emerald-800">Saldo a favor {pesos(data.a_favor)}</p>}
+
+        {!data.activa && !preview && <button type="button" className="text-sm font-semibold text-primary underline-offset-4 hover:underline"
+          aria-expanded={revisarApertura} disabled={ocupado} onClick={() => setRevisarApertura(!revisarApertura)}>
+          {revisarApertura ? 'Ocultar saldos iniciales' : 'Revisar o ajustar saldos iniciales'}
+        </button>}
+        {!data.activa && revisarApertura && !preview && <form className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4" onSubmit={abrir}>
           <h4 className="font-bold text-slate-800">Revisar saldo inicial</h4>
           <p className="text-sm text-slate-700">Confirmá cuánto queda por cobrar de cada artículo ya entregado. Las marcas históricas de cobro se conservan.</p>
           {entregados.length === 0 && <p className="text-sm text-slate-700">El cliente no tiene artículos entregados pendientes de revisar.</p>}
@@ -210,21 +233,24 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
           })}>Aplicar saldo a favor a entregas pendientes</button>
         )}
 
-        {data.activa && mostrarCobro && <form onSubmit={preparar} className="space-y-3 rounded-2xl bg-slate-50 p-4">
+        {puedeIngresarCobro && <form onSubmit={preparar} className="space-y-3 rounded-2xl bg-slate-50 p-4">
           <h4 className="font-bold text-slate-800">Registrar cobro</h4>
           <fieldset disabled={ocupado || Boolean(preview)} className="grid gap-3 sm:grid-cols-2">
-            <label className="text-sm font-semibold">Importe en pesos<input ref={campoImporte} className={inputClass} type="number" required min="0.01" step="0.01" value={importe} onChange={event => setImporte(event.target.value)} /></label>
+            <label className="text-sm font-semibold">Importe en pesos<input ref={campoImporte} className={inputClass} type="text" inputMode="decimal" required placeholder="Ej. 280.000" value={importe} onChange={event => setImporte(event.target.value)} /></label>
             <label className="text-sm font-semibold">Fecha<input className={inputClass} type="date" required value={fecha} onChange={event => setFecha(event.target.value)} /></label>
             <label className="text-sm font-semibold">Medio<select className={inputClass} value={medio} onChange={event => setMedio(event.target.value as keyof typeof medios)}>
               {Object.entries(medios).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
             </select></label>
             <label className="text-sm font-semibold">Referencia <span className="font-normal">(opcional)</span><input className={inputClass} maxLength={250} value={referencia} onChange={event => setReferencia(event.target.value)} /></label>
             <label className="text-sm font-semibold sm:col-span-2">Imputar el cobro<select className={inputClass} value={modo} onChange={event => { setModo(event.target.value as Modo); setDirecto('') }}>
-              <option value="automatico">A las entregas pendientes más antiguas</option>
+              <option value="automatico">Automático · De la entrega más antigua a la más nueva</option>
               <option value="pedido">A un pedido específico</option>
               <option value="articulo">A un artículo específico</option>
               <option value="favor">Dejar como saldo a favor</option>
             </select></label>
+            {modo === 'automatico' && <p className="text-sm text-slate-600 sm:col-span-2">
+              Se aplica al saldo entregado. Si sobra un importe, queda a favor del cliente.
+            </p>}
             {modo === 'pedido' && <label className="text-sm font-semibold">Pedido<select required className={inputClass} value={pedidos.has(pedido) ? pedido : ''} onChange={event => { setPedido(event.target.value); setDirecto('') }}>
               <option value="">Elegir pedido</option>{Array.from(pedidos, ([id, numero]) => <option key={id} value={id}>{numero}</option>)}
             </select></label>}
@@ -233,7 +259,7 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
             </select></label>}
             {modalidadDirecta && <>
               <label className="text-sm font-semibold">Importe al destino <span className="font-normal">({pesos(saldoDestino)} pendientes)</span>
-                <input className={inputClass} type="number" min="0.01" step="0.01" max={Math.min(saldoDestino, centavos(importe)) / 100} placeholder="Hasta cubrir su saldo" value={directo} onChange={event => setDirecto(event.target.value)} />
+                <input className={inputClass} type="number" min="0.01" step="0.01" max={Math.min(saldoDestino, (importeTotal || 0)) / 100} placeholder="Hasta cubrir su saldo" value={directo} onChange={event => setDirecto(event.target.value)} />
               </label>
               <label className="flex items-center gap-2 text-sm sm:col-span-2">
                 <input type="checkbox" checked={restoAutomatico} onChange={event => setRestoAutomatico(event.target.checked)} /> Aplicar el resto a las entregas pendientes más antiguas
@@ -242,10 +268,18 @@ export function CuentaCorrientePanel({ clienteId, abrirCobro = false, compacto =
           </fieldset>
           {preview ? <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
             <h5 className="font-bold text-slate-800">Distribución del cobro</h5>
-            {Object.entries(preview.aplicaciones).map(([id, monto]) => <p className="flex justify-between gap-3 text-sm" key={id}>
-              <span>{lineas.get(id)?.numero_pedido} · {lineas.get(id)?.descripcion ?? 'Artículo ' + id}</span><strong>{pesos(monto)}</strong>
-            </p>)}
+            {(preview.orden_imputacion?.map(String) ?? Object.keys(preview.aplicaciones)).map(id => {
+              const linea = lineas.get(id)
+              const monto = preview.aplicaciones[id]
+              return <p className="flex justify-between gap-3 text-sm" key={id}>
+                <span>{linea?.numero_pedido} · {linea?.descripcion ?? 'Artículo ' + id}
+                  {linea && <small className="block text-slate-600">{linea.saldo === monto ? 'Saldo cubierto' : 'Pago parcial'}</small>}
+                </span>
+                <strong>{pesos(monto)}</strong>
+              </p>
+            })}
             <p className="text-sm">Saldo a favor generado <strong>{pesos(preview.a_favor)}</strong></p>
+            {!data.activa && <p className="text-sm text-slate-600">Al confirmar, se abre la cuenta con los saldos actuales y se respetan los cobros históricos.</p>}
             <div className="flex flex-wrap gap-2">
               {onCancelar && <button type="button" className={secondaryClass} disabled={ocupado} onClick={onCancelar}>Cancelar</button>}
               <button type="button" className={secondaryClass} disabled={ocupado} onClick={() => setPreview(undefined)}>Editar cobro</button>
