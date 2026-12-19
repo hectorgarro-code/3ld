@@ -166,6 +166,44 @@ class PedidoRepository
         return '3LD-' . date('Y') . '-' . str_pad((string) ($count + 1), 4, '0', STR_PAD_LEFT);
     }
 
+    private function listadoCobranza(bool $porItem): array
+    {
+        $cuenta = new CuentaCorriente($this->db);
+        $webPagado = "COALESCE(p.mercadopago_status, '') = 'approved'";
+        // El cobro histórico local cerraba la venta. Un pago web no acreditaba la entrega.
+        $estado = static fn(string $alias) => "CASE WHEN {$alias}.estado <> 'cobrado' THEN {$alias}.estado
+            WHEN p.fecha_entrega_real IS NOT NULL OR NOT ({$webPagado}) THEN 'entregado' ELSE 'aprobado' END";
+        $estadoItem = $estado('pi');
+        $aplicado = $cuenta->aplicadoLineaSql('pi');
+        $importe = CuentaCorriente::importeLineaSql('pi');
+        $saldo = "GREATEST(0, {$importe} - ({$aplicado}))";
+        $cobrado = "(pi.estado = 'cobrado' OR {$webPagado} OR (({$aplicado}) > 0 AND {$saldo} = 0))";
+        $entregadoCobrado = "(({$estadoItem}) = 'entregado' AND {$cobrado})";
+        $saldoEntregado = "CASE WHEN ({$estadoItem}) = 'entregado' AND NOT (pi.estado = 'cobrado' OR {$webPagado})
+            AND p.estado NOT IN ('anulado','cancelado') THEN {$saldo} ELSE 0 END";
+
+        if ($porItem) return [$estadoItem, $saldoEntregado, $entregadoCobrado];
+        $estadoPedido = $estado('p');
+        $items = "FROM pedido_items pi WHERE pi.pedido_id = p.id";
+        $saldoPedido = "COALESCE((SELECT SUM({$saldoEntregado}) {$items}), 0)";
+        $cerrado = "(({$estadoPedido}) = 'entregado'
+            AND EXISTS (SELECT 1 {$items} AND {$entregadoCobrado})
+            AND NOT EXISTS (SELECT 1 {$items} AND pi.estado NOT IN ('anulado','cancelado') AND NOT {$entregadoCobrado}))";
+        return [$estadoPedido, $saldoPedido, $cerrado];
+    }
+
+    private function agregarResumenCobranza(array &$filas): void
+    {
+        foreach ($filas as &$fila) {
+            $fila['saldo_entregado'] = (int) $fila['saldo_entregado'];
+            if ($fila['estado'] === 'cobrado' || $fila['mercadopago_status'] === 'approved') {
+                $fila['cobranza'] ??= ['estado' => 'cobrado', 'saldo' => 0];
+            } elseif ($fila['saldo_entregado'] > 0) {
+                $fila['cobranza'] ??= ['estado' => 'pendiente', 'saldo' => $fila['saldo_entregado']];
+            }
+        }
+    }
+
     public function findAll(array $params, int $perPage, int $offset): array
     {
         PedidosTienda::ensureSchema($this->db);
@@ -192,9 +230,17 @@ class PedidoRepository
             $binds   = array_merge($binds, [$like, $like]);
         }
 
+        $resumenCobranza = ($params['listado_cobranza'] ?? '') === '1';
+        $estadoOperacion = 'p.estado';
+        $saldoEntregado = '0';
+        if ($resumenCobranza) {
+            [$estadoOperacion, $saldoEntregado, $entregadoCobrado] = $this->listadoCobranza(false);
+            if (($params['ocultar_cobrados'] ?? '') === '1') $where .= " AND NOT ({$entregadoCobrado})";
+        }
+
         if (!empty($estados)) {
             $placeholders = implode(',', array_fill(0, count($estados), '?'));
-            $where .= " AND p.estado IN ($placeholders)";
+            $where .= " AND ({$estadoOperacion}) IN ($placeholders)";
             $binds = array_merge($binds, $estados);
         }
 
@@ -205,12 +251,14 @@ class PedidoRepository
         }
 
         $stmtCount = $this->db->prepare(
-            "SELECT COUNT(*) FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id LEFT JOIN pedido_origen o ON o.pedido_id = p.id {$where}"
+            "SELECT COUNT(*) AS total, COALESCE(SUM({$saldoEntregado}), 0) AS saldo_entregado FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id LEFT JOIN pedido_origen o ON o.pedido_id = p.id {$where}"
         );
         $stmtCount->execute($binds);
-        $total = (int) $stmtCount->fetchColumn();
+        $conteo = $stmtCount->fetch(PDO::FETCH_ASSOC);
+        $total = (int) $conteo['total'];
+        $columnasCobranza = $resumenCobranza ? "({$estadoOperacion}) AS estado_operativo, {$saldoEntregado} AS saldo_entregado, " : '';
 
-        $sql = "SELECT p.id, p.numero_pedido, p.estado, p.subtotal, p.descuento_pct,
+        $sql = "SELECT {$columnasCobranza}p.id, p.numero_pedido, p.estado, p.subtotal, p.descuento_pct,
                        p.impuesto_pct, p.total, p.fecha_entrega_estimada,
                        p.fecha_entrega_real, p.notas, p.created_at, p.updated_at,
                        p.mercadopago_status,
@@ -249,7 +297,12 @@ class PedidoRepository
         unset($pedido);
 
         $this->estadosDeCobro($pedidos);
-        return ['data' => $pedidos, 'total' => $total];
+        $resultado = ['data' => $pedidos, 'total' => $total];
+        if ($resumenCobranza) {
+            $this->agregarResumenCobranza($resultado['data']);
+            $resultado['saldo_entregado'] = (int) $conteo['saldo_entregado'];
+        }
+        return $resultado;
     }
 
     private function filtroOrigen(mixed $origen): string
@@ -924,9 +977,17 @@ class PedidoRepository
             $binds   = array_merge($binds, [$like, $like, $like, $like]);
         }
 
+        $resumenCobranza = ($params['listado_cobranza'] ?? '') === '1';
+        $estadoOperacion = 'pi.estado';
+        $saldoEntregado = '0';
+        if ($resumenCobranza) {
+            [$estadoOperacion, $saldoEntregado, $entregadoCobrado] = $this->listadoCobranza(true);
+            if (($params['ocultar_cobrados'] ?? '') === '1') $where .= " AND NOT ({$entregadoCobrado})";
+        }
+
         if (!empty($estados)) {
             $placeholders = implode(',', array_fill(0, count($estados), '?'));
-            $where .= " AND pi.estado IN ($placeholders)";
+            $where .= " AND ({$estadoOperacion}) IN ($placeholders)";
             $binds = array_merge($binds, $estados);
         }
 
@@ -937,7 +998,7 @@ class PedidoRepository
         }
 
         $stmtCount = $this->db->prepare(
-            "SELECT COUNT(*) FROM pedido_items pi
+            "SELECT COUNT(*) AS total, COALESCE(SUM({$saldoEntregado}), 0) AS saldo_entregado FROM pedido_items pi
              LEFT JOIN pedidos p ON p.id = pi.pedido_id
              LEFT JOIN productos pr ON pr.id = pi.producto_id
              LEFT JOIN clientes c ON c.id = p.cliente_id
@@ -945,9 +1006,11 @@ class PedidoRepository
              {$where}"
         );
         $stmtCount->execute($binds);
-        $total = (int) $stmtCount->fetchColumn();
+        $conteo = $stmtCount->fetch(PDO::FETCH_ASSOC);
+        $total = (int) $conteo['total'];
+        $columnasCobranza = $resumenCobranza ? "({$estadoOperacion}) AS estado_operativo, {$saldoEntregado} AS saldo_entregado, " : '';
 
-        $sql = "SELECT pi.*, COALESCE(NULLIF(pi.descripcion, ''), pr.nombre, 'ArtÃ­culo sin nombre') AS producto_nombre,
+        $sql = "SELECT {$columnasCobranza}p.mercadopago_status, pi.*, COALESCE(NULLIF(pi.descripcion, ''), pr.nombre, 'ArtÃ­culo sin nombre') AS producto_nombre,
                        pr.variante AS producto_variante, pr.nombre AS producto_base_nombre,
                        pr.imagen_url AS producto_imagen_url, p.notas AS pedido_notas,
                        COALESCE(NULLIF(pi.archivo_url, ''), pr.archivo_url) AS archivo_url,
@@ -968,7 +1031,12 @@ class PedidoRepository
         $items = $stmt->fetchAll();
 
         $this->estadosDeCobro($items, true);
-        return ['data' => $items, 'total' => $total];
+        $resultado = ['data' => $items, 'total' => $total];
+        if ($resumenCobranza) {
+            $this->agregarResumenCobranza($resultado['data']);
+            $resultado['saldo_entregado'] = (int) $conteo['saldo_entregado'];
+        }
+        return $resultado;
     }
 
     public function cambiarEstadoItem(int $itemId, string $nuevoEstado, ?int $usuarioId): void

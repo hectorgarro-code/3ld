@@ -42,7 +42,7 @@ class Response
     /**
      * Return a paginated JSON response.
      */
-    public static function paginated(array $data, int $total, int $page, int $perPage): ResponseInterface
+    public static function paginated(array $data, int $total, int $page, int $perPage, array $meta = []): ResponseInterface
     {
         $lastPage = (int) ceil($total / max($perPage, 1));
 
@@ -56,7 +56,7 @@ class Response
                 'last_page'   => $lastPage,
                 'from'        => ($page - 1) * $perPage + 1,
                 'to'          => min($page * $perPage, $total),
-            ],
+            ] + $meta,
         ];
 
         return self::json($payload, 200);

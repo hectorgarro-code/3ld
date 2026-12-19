@@ -58,6 +58,8 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
     }
   }
 
+  const estadoOperativo = pedido.estado_operativo ?? pedido.estado
+
   return (
     <>
       <div
@@ -75,15 +77,15 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
           <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
             <div className="print:hidden">
               <select
-                value={pedido.estado}
+                value={estadoOperativo}
                 onChange={handleEstadoChange}
-                disabled={cambiarEstado.isPending}
+                disabled={cambiarEstado.isPending || estadoOperativo !== pedido.estado}
                 className={cn(
                   'cursor-pointer appearance-none rounded-full px-2.5 py-1 text-center text-xs font-bold outline-none transition-colors hover:ring-1 hover:ring-slate-300',
-                  estadoColors[pedido.estado]
+                  estadoColors[estadoOperativo]
                 )}
               >
-                {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || !pedido.cobranza || pedido.estado === 'cobrado').map(([val, label]) => (
+                {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || (!pedido.estado_operativo && (!pedido.cobranza || pedido.estado === 'cobrado'))).map(([val, label]) => (
                   <option key={val} value={val} className="bg-white text-slate-800">
                     {label}
                   </option>
@@ -92,9 +94,9 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
             </div>
             <span className={cn(
               "hidden print:inline-block px-2 py-0.5 rounded text-[10px] font-bold border",
-              estadoColors[pedido.estado]
+              estadoColors[estadoOperativo]
             )}>
-              {estadoLabels[pedido.estado] || pedido.estado}
+              {estadoLabels[estadoOperativo]}
             </span>
 
             <details className="relative print:hidden" onClick={event => event.stopPropagation()}>

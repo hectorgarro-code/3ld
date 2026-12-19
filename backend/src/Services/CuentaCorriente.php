@@ -93,6 +93,25 @@ final class CuentaCorriente
         }
     }
 
+    public static function importeLineaSql(string $item): string
+    {
+        return "GREATEST(0, COALESCE(ROUND({$item}.subtotal * (1 - COALESCE(p.descuento_pct, 0) / 100)
+            * (1 + COALESCE(p.impuesto_pct, 0) / 100) * 100), 0))";
+    }
+
+    private static function imputacionesSql(string $item): string
+    {
+        return "COALESCE((SELECT SUM(a.importe) FROM cc_imputaciones a JOIN cc_cobros c ON c.id = a.cobro_id
+            WHERE a.item_id = {$item}.id AND c.revertido IS NULL), 0)";
+    }
+
+    public function aplicadoLineaSql(string $item): string
+    {
+        if (!$this->disponible()) return '0';
+        return "COALESCE((SELECT s.pagado_previo FROM cc_saldos_iniciales s WHERE s.item_id = {$item}.id), 0)
+            + " . self::imputacionesSql($item);
+    }
+
     public function lineas(?int $clienteId, bool $lock = false, array $pedidos = []): array
     {
         $params = $clienteId === null ? [] : [$clienteId];
@@ -107,15 +126,13 @@ final class CuentaCorriente
             $filtro .= ' AND p.id IN (' . implode(',', array_fill(0, count($pedidos), '?')) . ')';
             $params = array_merge($params, $pedidos);
         }
+        $importe = self::importeLineaSql('i');
+        $imputaciones = self::imputacionesSql('i');
         $stmt = $this->db->prepare("SELECT i.id, i.pedido_id, p.numero_pedido, i.estado,
             COALESCE(NULLIF(i.descripcion, ''), producto.nombre, 'Artículo') AS descripcion,
             COALESCE(e.fecha, p.fecha_entrega_real, p.created_at) AS fecha,
-            ROUND(i.subtotal * (1 - COALESCE(p.descuento_pct, 0) / 100)
-                * (1 + COALESCE(p.impuesto_pct, 0) / 100) * 100) AS importe,
-            COALESCE(s.pagado_previo, 0) + COALESCE((
-                SELECT SUM(a.importe) FROM cc_imputaciones a JOIN cc_cobros c ON c.id = a.cobro_id
-                WHERE a.item_id = i.id AND c.revertido IS NULL
-            ), 0) AS aplicado
+            {$importe} AS importe,
+            COALESCE(s.pagado_previo, 0) + {$imputaciones} AS aplicado
             FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id
             LEFT JOIN productos producto ON producto.id = i.producto_id
             LEFT JOIN cc_entregas e ON e.item_id = i.id

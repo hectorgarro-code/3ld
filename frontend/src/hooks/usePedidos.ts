@@ -10,10 +10,30 @@ interface PedidosParams {
   cliente_ids?: number[]
   page?: number
   per_page?: number
+  listado_cobranza?: 1
+  ocultar_cobrados?: 1
 }
 
-export function usePedidos(params?: PedidosParams & { search?: string; enabled?: boolean }) {
-  const { search, estados, cliente_ids, enabled = true, ...rest } = params ?? {}
+async function cargarPedidosPaginados<T extends { id: number }>(
+  ruta: string, filtros: Record<string, unknown>, signal: AbortSignal, all: boolean,
+): Promise<PaginatedResponse<T>> {
+  const fetchPage = (params: Record<string, unknown>) =>
+    api.get<PaginatedResponse<T>>(ruta, { params, signal }).then(response => response.data)
+  if (!all) return fetchPage(filtros)
+
+  const first = await fetchPage({ ...filtros, page: 1, per_page: 1000 })
+  const items = new Map(first.data.map(item => [item.id, item]))
+  let lastPage = first.meta.last_page
+  for (let page = 2; page <= lastPage; page++) {
+    const next = await fetchPage({ ...filtros, page, per_page: 1000 })
+    next.data.forEach(item => items.set(item.id, item))
+    lastPage = next.meta.last_page
+  }
+  return { ...first, data: [...items.values()] }
+}
+
+export function usePedidos(params?: PedidosParams & { search?: string; enabled?: boolean; all?: boolean }) {
+  const { search, estados, cliente_ids, enabled = true, all = false, ...rest } = params ?? {}
   const apiParams: Record<string, any> = { ...rest }
   if (search) apiParams.q = search
   if (estados && estados.length > 0) apiParams.estados = estados.join(',')
@@ -21,12 +41,7 @@ export function usePedidos(params?: PedidosParams & { search?: string; enabled?:
 
   return useQuery<PaginatedResponse<Pedido>>({
     queryKey: ['pedidos', params],
-    queryFn: async () => {
-      const { data } = await api.get<PaginatedResponse<Pedido>>('/pedidos', {
-        params: apiParams,
-      })
-      return data
-    },
+    queryFn: ({ signal }) => cargarPedidosPaginados<Pedido>('/pedidos', apiParams, signal, all),
     refetchInterval: params?.origen === 'tienda' ? 30000 : false,
     enabled,
   })
@@ -114,21 +129,7 @@ export function usePedidoItems(params?: PedidosParams & { search?: string; enabl
 
   return useQuery<PaginatedResponse<PedidoItemFlattened>>({
     queryKey: ['pedido_items', params],
-    queryFn: async ({ signal }) => {
-      const fetchPage = (params: Record<string, unknown>) =>
-        api.get<PaginatedResponse<PedidoItemFlattened>>('/pedidos/items', { params, signal }).then(response => response.data)
-      if (!all) return fetchPage(apiParams)
-
-      const first = await fetchPage({ ...apiParams, page: 1, per_page: 1000 })
-      const items = new Map(first.data.map(item => [item.id, item]))
-      let lastPage = first.meta.last_page
-      for (let page = 2; page <= lastPage; page++) {
-        const next = await fetchPage({ ...apiParams, page, per_page: 1000 })
-        next.data.forEach(item => items.set(item.id, item))
-        lastPage = next.meta.last_page
-      }
-      return { data: [...items.values()], meta: first.meta }
-    },
+    queryFn: ({ signal }) => cargarPedidosPaginados<PedidoItemFlattened>('/pedidos/items', apiParams, signal, all),
     enabled,
   })
 }

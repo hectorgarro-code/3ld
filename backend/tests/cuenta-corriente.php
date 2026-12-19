@@ -168,6 +168,34 @@ try {
     check($vistaPrevia['aplicaciones'] === [70 => 13000000] && $vistaPrevia['a_favor'] === 3000000,
         'Si el importe supera la deuda entregada, el excedente queda a favor');
 
+    $db->exec("ALTER TABLE productos ADD archivo_url VARCHAR(500)");
+    $filtro = ['cliente_ids' => '3', 'listado_cobranza' => '1', 'ocultar_cobrados' => '1'];
+    $porItem = $repo->findAllItems($filtro, 1, 0);
+    $porPedido = $repo->findAll($filtro, 1, 0);
+    check($porItem['total'] === 3 && $porPedido['total'] === 3 && count($porItem['data']) === 1
+        && $porItem['saldo_entregado'] === 13000000 && $porPedido['saldo_entregado'] === 13000000,
+        'Ocultar cobrados filtra antes de paginar y suma el saldo entregado en ambas vistas');
+
+    $visibles = array_column($repo->findAllItems($filtro, 30, 0)['data'], null, 'id');
+    check(isset($visibles[70], $visibles[90], $visibles[110])
+        && $visibles[70]['cobranza']['estado'] === 'parcial' && $visibles[90]['cobranza']['estado'] === 'cobrado',
+        'Se ven el pago parcial y el prepago web por entregar');
+    $entregados = $repo->findAllItems(['estados'=>'entregado', 'cliente_ids'=>'3', 'listado_cobranza'=>'1'], 30, 0);
+    $historico = array_column($entregados['data'], null, 'id')[100];
+    check($historico['estado'] === 'cobrado' && $historico['estado_operativo'] === 'entregado'
+        && $historico['cobranza']['estado'] === 'cobrado', 'El cobro histórico local aparece con entrega y cobro separados');
+
+    $db->exec("INSERT INTO pedido_items (pedido_id,descripcion,estado,precio_unit,subtotal)
+        VALUES (80,'Artículo adicional por entregar','aprobado',500,500)");
+    $mixto = array_column($repo->findAll($filtro, 30, 0)['data'], null, 'id');
+    check(isset($mixto[80]) && $mixto[80]['saldo_entregado'] === 0,
+        'El pedido mixto sigue visible mientras quede un artículo por entregar');
+
+    $db->exec("UPDATE pedidos SET estado = 'cobrado' WHERE id = 90");
+    $db->exec("UPDATE pedido_items SET estado = 'cobrado' WHERE id = 90");
+    $web = array_column($repo->findAllItems($filtro, 30, 0)['data'], null, 'id')[90];
+    check($web['estado_operativo'] === 'aprobado' && $web['cobranza']['estado'] === 'cobrado',
+        'Un cobro histórico web sin fecha de entrega sigue pendiente de trabajo');
 } finally {
     $server->exec('DROP DATABASE ' . $name);
 }

@@ -36,7 +36,8 @@ class PedidosController
 
             $result = $this->repository->findAll($params, $perPage, $offset);
 
-            return Response::paginated($result['data'], $result['total'], $page, $perPage);
+            $meta = array_intersect_key($result, ['saldo_entregado' => true]);
+            return Response::paginated($result['data'], $result['total'], $page, $perPage, $meta);
         } catch (Throwable $e) {
             return Response::error('Error al obtener pedidos: ' . $e->getMessage(), 500);
         }
@@ -256,7 +257,8 @@ class PedidosController
 
             $result = $this->repository->findAllItems($params, $perPage, $offset);
 
-            return Response::paginated($result['data'], $result['total'], $page, $perPage);
+            $meta = array_intersect_key($result, ['saldo_entregado' => true]);
+            return Response::paginated($result['data'], $result['total'], $page, $perPage, $meta);
         } catch (Throwable $e) {
             return Response::error('Error al obtener ítems: ' . $e->getMessage(), 500);
         }

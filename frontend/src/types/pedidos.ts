@@ -18,6 +18,7 @@ export interface CobranzaPedido {
 
 export interface PedidoItem {
   cobranza?: CobranzaPedido
+  estado_operativo?: PedidoEstado
   id: number
   pedido_id: number
   producto_id?: number
@@ -77,6 +78,7 @@ export interface PedidoHistorial {
 
 export interface Pedido {
   cobranza?: CobranzaPedido
+  estado_operativo?: PedidoEstado
   cuenta_corriente_activa?: boolean
   id: number
   origen?: PedidoOrigen

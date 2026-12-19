@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { usePedidos, usePedidoItems } from '@/hooks/usePedidos'
 import { useClientes } from '@/hooks/useClientes'
 import { useFilterStore } from '@/store/filterStore'
+import { formatARS } from '@/lib/cost-calculator'
 import { cn } from '@/lib/utils'
 import { Search, Package, Layers, Printer, Users, Factory } from 'lucide-react'
 import type { PedidoEstado } from '@/types'
@@ -18,7 +19,6 @@ const ESTADOS: { value: PedidoEstado; label: string; color: string }[] = [
   { value: 'en_produccion', label: 'En proceso', color: 'bg-amber-100 text-amber-800 border border-amber-200' },
   { value: 'terminado', label: 'Terminado', color: 'bg-teal-100 text-teal-800 border border-teal-200' },
   { value: 'entregado', label: 'Entregado', color: 'bg-purple-100 text-purple-800 border border-purple-200' },
-  { value: 'cobrado', label: 'Cobrado', color: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
   { value: 'anulado', label: 'Anulado', color: 'bg-rose-100 text-rose-800 border border-rose-200' },
 ]
 
@@ -39,10 +39,15 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
 
   const { ventasEstados, ventasClientes, setVentasEstados, setVentasClientes } = useFilterStore()
   const { data: clientesData } = useClientes()
+  const [ocultarCobrados, setOcultarCobrados] = useState(false)
+  const estadosVentas = ventasEstados.filter(estado => estado !== 'cobrado')
+  const filtrosCobranza = { listado_cobranza: 1, ocultar_cobrados: ocultarCobrados ? 1 : undefined } as const
 
   const pedidosQuery = usePedidos({
     origen,
-    estados: ventasEstados,
+    ...filtrosCobranza,
+    all: true,
+    estados: estadosVentas,
     cliente_ids: ventasClientes,
     search: debouncedSearch || undefined,
     enabled: vista === 'pedido',
@@ -50,7 +55,9 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
 
   const itemsQuery = usePedidoItems({
     origen,
-    estados: ventasEstados,
+    ...filtrosCobranza,
+    all: true,
+    estados: estadosVentas,
     cliente_ids: ventasClientes,
     search: debouncedSearch || undefined,
     enabled: vista === 'producto',
@@ -71,6 +78,11 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
   const isLoading = vista === 'pedido' ? pedidosQuery.isLoading : vista === 'produccion' ? produccionQuery.isLoading : itemsQuery.isLoading
   const nombreVista = vista === 'producto' ? 'Por Producto' : vista === 'pedido' ? 'Por Pedido' : 'Producción consolidada'
   const totalItems = vista === 'pedido' ? pedidosQuery.data?.data.length : vista === 'produccion' ? produccionQuery.data?.data.length : itemsQuery.data?.data.length
+  const consultaVentas = vista === 'pedido' ? pedidosQuery : itemsQuery
+  const saldoEntregado = consultaVentas.data?.meta.saldo_entregado
+  const filtrosImpresion = produccion ? filtroProduccion : estadosVentas
+  const clientesImpresion = produccion ? clientesProduccion : ventasClientes
+
 
   return (
     <div className="relative space-y-4 pb-4 print:space-y-2 print:pb-0 print:w-full">
@@ -110,8 +122,9 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
           <h1 className="text-lg font-black uppercase tracking-wide">3LD · {produccion ? 'Producción consolidada' : 'Listado de ventas y pedidos'}</h1>
           <p className="text-[11px] text-slate-600 font-medium">
             Vista: {nombreVista}
-            {ventasEstados.length > 0 && ` | Estados: ${ventasEstados.map(e => ESTADOS.find(x => x.value === e)?.label).filter(Boolean).join(', ')}`}
-            {ventasClientes.length > 0 && ` | Clientes: ${ventasClientes.map(cid => clientesData?.data.find(c => c.id === cid)?.nombre).filter(Boolean).join(', ')}`}
+            {filtrosImpresion.length > 0 && ` | Estados: ${filtrosImpresion.map(e => ESTADOS.find(x => x.value === e)?.label).filter(Boolean).join(', ')}`}
+            {clientesImpresion.length > 0 && ` | Clientes: ${clientesImpresion.map(cid => clientesData?.data.find(c => c.id === cid)?.nombre).filter(Boolean).join(', ')}`}
+            {!produccion && ocultarCobrados && ' | Entregados cobrados ocultos'}
             {search && ` | Búsqueda: "${search}"`}
           </p>
         </div>
@@ -146,7 +159,7 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
           {!produccion && <Link to="/pedidos/nuevo" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white hover:bg-primary-dark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Nuevo pedido</Link>}
           <details className="relative z-30">
             <summary className="flex min-h-11 cursor-pointer items-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-primary">Más acciones</summary>
-            <button type="button" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); window.print() }}
+            <button type="button" disabled={isLoading || (!produccion && consultaVentas.isError) || search !== debouncedSearch} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); window.print() }}
               className="absolute right-0 mt-1 flex min-w-40 gap-2 rounded-lg border bg-white p-3 text-sm shadow-lg">
               <Printer size={16} /> Imprimir listado
             </button>
@@ -179,7 +192,7 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
         <MultiSelectFilter
           label="Estado"
           options={produccion ? ESTADOS.filter(estado => esEstadoProduccion(estado.value)) : ESTADOS}
-          selectedValues={produccion ? filtroProduccion : ventasEstados}
+          selectedValues={produccion ? filtroProduccion : estadosVentas}
           onChange={(vals) => (produccion ? setFiltroProduccion : setVentasEstados)(vals as PedidoEstado[])}
         />
 
@@ -190,6 +203,11 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
           selectedValues={produccion ? clientesProduccion : ventasClientes}
           onChange={(vals) => (produccion ? setClientesProduccion : setVentasClientes)(vals as number[])}
         />
+        {!produccion && <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700">
+          <input type="checkbox" checked={ocultarCobrados} onChange={event => setOcultarCobrados(event.target.checked)}
+            className="size-4 accent-primary" />
+          Ocultar entregados cobrados
+        </label>}
       </div>
 
       {/* List */}
@@ -206,10 +224,16 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
             <button type="button" className="underline" onClick={() => void produccionQuery.refetch()}>Reintentar</button>
           </p>
         ) : <ProduccionConsolidada items={produccionQuery.data?.data ?? []} />
+      ) : consultaVentas.isError ? (
+        <p role="alert" className="rounded-xl bg-white p-5 text-sm text-red-700">
+          No se pudo cargar el listado.{' '}
+          <button type="button" className="underline" onClick={() => void consultaVentas.refetch()}>Reintentar</button>
+        </p>
       ) : vista === 'producto' ? (
         itemsQuery.data?.data && itemsQuery.data.data.length > 0 ? (
           <div className="animate-in fade-in zoom-in-95 duration-200">
-            <ProductoTableView items={itemsQuery.data.data} />
+            <ProductoTableView key={JSON.stringify([origen, estadosVentas, ventasClientes, debouncedSearch, ocultarCobrados])}
+              items={itemsQuery.data.data} />
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center py-16 text-center">
@@ -232,6 +256,12 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
             <p className="text-sm text-gray-600">No hay pedidos en este estado</p>
           </div>
         )
+      )}
+      {!produccion && saldoEntregado !== undefined && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-800 print:break-inside-avoid print:rounded-none">
+          <span>Saldo por cobrar de lo entregado</span>
+          <strong className="tabular-nums">{formatARS(saldoEntregado / 100)}</strong>
+        </div>
       )}
     </div>
   )

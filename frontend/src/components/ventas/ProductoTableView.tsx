@@ -95,8 +95,8 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
         valB = b.fecha_entrega_estimada ? new Date(b.fecha_entrega_estimada).getTime() : 0
         break
       case 'estado':
-        valA = a.estado
-        valB = b.estado
+        valA = a.estado_operativo ?? a.estado
+        valB = b.estado_operativo ?? b.estado
         break
     }
 
@@ -129,8 +129,6 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
       toast(err.response?.data?.message || 'Error al actualizar estados en lote', 'error')
     }
   }
-
-  const total = sortedItems.reduce((acc, curr) => acc + Number(curr.subtotal) * (1 - (curr.pedido_descuento_pct || 0) / 100), 0)
 
   return (
     <div className="w-full">
@@ -169,7 +167,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                 {cambiarEstadoBulk.isPending ? 'Actualizando...' : 'Seleccionar nuevo estado...'}
               </option>
               {Object.entries(estadoLabels).filter(([estado]) =>
-                estado !== 'cobrado' || !items.some(item => selectedIds.includes(item.id) && item.cobranza)
+                estado !== 'cobrado' || !items.some(item => selectedIds.includes(item.id) && (item.estado_operativo || item.cobranza))
               ).map(([val, label]) => (
                 <option key={val} value={val} className="bg-slate-900 text-white">
                   {label}
@@ -299,7 +297,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                   <td className="px-4 py-3 print:px-2 print:py-1.5" onClick={e => e.stopPropagation()}>
                     <div className="print:hidden">
                       <select
-                        value={item.estado || 'presupuesto'}
+                        value={item.estado_operativo ?? item.estado ?? 'presupuesto'}
                         onChange={async (e) => {
                           e.stopPropagation()
                           const nuevoEstado = e.target.value as PedidoEstado
@@ -310,13 +308,13 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                             toast('Error al actualizar estado', 'error')
                           }
                         }}
-                        disabled={cambiarEstado.isPending}
+                        disabled={cambiarEstado.isPending || Boolean(item.estado_operativo && item.estado_operativo !== item.estado)}
                         className={cn(
                           'cursor-pointer appearance-none rounded-full px-2.5 py-1 text-left text-xs font-semibold outline-none transition-colors hover:ring-1 hover:ring-white/20',
-                          estadoColors[item.estado || 'presupuesto']
+                          estadoColors[item.estado_operativo ?? item.estado ?? 'presupuesto']
                         )}
                       >
-                        {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || !item.cobranza || item.estado === 'cobrado').map(([val, label]) => (
+                        {Object.entries(estadoLabels).filter(([estado]) => estado !== 'cobrado' || (!item.estado_operativo && (!item.cobranza || item.estado === 'cobrado'))).map(([val, label]) => (
                           <option key={val} value={val} className="bg-slate-50/50 text-slate-800">
                             {label}
                           </option>
@@ -325,9 +323,9 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                     </div>
                     <span className={cn(
                       "hidden print:inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border",
-                      estadoColors[item.estado || 'presupuesto']
+                      estadoColors[item.estado_operativo ?? item.estado ?? 'presupuesto']
                     )}>
-                      {estadoLabels[item.estado || 'presupuesto'] || item.estado}
+                      {estadoLabels[item.estado_operativo ?? item.estado ?? 'presupuesto'] || item.estado}
                     </span>
                     <EstadoCobranza cobranza={item.cobranza} />
                   </td>
@@ -374,15 +372,6 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
               )
             })}
           </tbody>
-          <tfoot className="border-t border-slate-100 bg-slate-50/20 print:bg-slate-100 print:border-slate-300">
-            <tr>
-              <td colSpan={4} className="px-4 py-3 print:hidden text-right text-sm font-bold text-slate-700">Total</td>
-              <td colSpan={3} className="hidden print:table-cell px-2 py-1.5 text-right text-xs font-bold text-slate-700">Total</td>
-              <td className="px-4 py-3 print:px-2 print:py-1.5 font-mono font-bold text-primary print:text-slate-900 print:text-xs">{formatARS(total)}</td>
-              <td colSpan={4} className="print:hidden"></td>
-              <td colSpan={3} className="hidden print:table-cell"></td>
-            </tr>
-          </tfoot>
         </table>
       </div>
 

@@ -5,6 +5,7 @@ export interface PaginatedResponse<T> {
     last_page: number
     per_page: number
     total: number
+    saldo_entregado?: number
     from: number
     to: number
   }
