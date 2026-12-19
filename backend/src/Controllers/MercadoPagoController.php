@@ -382,7 +382,7 @@ class MercadoPagoController
                 foreach ($validatedItems as $vIt) {
                     $itQty = (float)$vIt['quantity'];
                     $itPrice = (float)$vIt['unit_price'];
-                    $itSub = $itQty * $itPrice;
+                    $itSub = $vIt['line_total'] ?? $itQty * $itPrice;
                     $desc = $vIt['title'] . (!empty($vIt['color']) ? " (Color: {$vIt['color']})" : '');
 
                     $stmtItem->execute([$pedidoId, $vIt['prod_id'], mb_substr($desc, 0, 300), $itQty, $itPrice, $itSub, $vIt['color'] ?? null]);
@@ -409,6 +409,12 @@ class MercadoPagoController
                 $title = trim($vIt['title']);
                 if (!empty($vIt['color'])) {
                     $title .= " [{$vIt['color']}]";
+                }
+                // A line may contain an indivisible cent. Charge its exact total once.
+                if (isset($vIt['line_total'])) {
+                    $title = $vIt['quantity'] . ' × ' . $title;
+                    $vIt['quantity'] = 1;
+                    $vIt['unit_price'] = $vIt['line_total'];
                 }
                 $mpItems[] = [
                     'id'          => $vIt['id'],

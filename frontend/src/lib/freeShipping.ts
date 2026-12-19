@@ -4,7 +4,7 @@ export const LOCAL_FREE_SHIPPING_THRESHOLD = 30000
 
 type Tier = { cantidad: number; precio: number }
 export type ShippingCartLine = {
-  id: string | number; color: string; qty: number; price: number; basePrice?: number
+  combinable?: boolean; id: string | number; color: string; qty: number; price: number; basePrice?: number
   selectedPieceIds?: string[]; personalizedName?: string; precios_cantidad?: Tier[]
 }
 export type ShippingSelection = Omit<ShippingCartLine, 'color' | 'qty'>
@@ -13,7 +13,7 @@ const variant = (ids?: string[]) => JSON.stringify([...(ids || [])].sort())
 
 /** Proyecta la misma combinación de variante y escalas que aplica el carrito. */
 export function projectFreeShipping(cart: ShippingCartLine[], selection: ShippingSelection, quantity: number, color: string) {
-  const currentSubtotal = cart.reduce((sum, item) => sum + cents(item.price) * item.qty, 0)
+  const currentSubtotal = cart.reduce((sum, item) => sum + (item.combinable ? cents(item.price * item.qty) : cents(item.price) * item.qty), 0)
   const existing = cart.find(item => item.id === selection.id && item.color === color && item.personalizedName === selection.personalizedName && variant(item.selectedPieceIds) === variant(selection.selectedPieceIds))
   const otherSubtotal = currentSubtotal - (existing ? cents(existing.price) * existing.qty : 0)
   const existingQuantity = existing?.qty || 0

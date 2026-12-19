@@ -16,6 +16,7 @@ export interface Categoria {
 }
 
 export interface ProductoPieza {
+  combinable?: boolean
   id: string
   nombre: string
   precio: number

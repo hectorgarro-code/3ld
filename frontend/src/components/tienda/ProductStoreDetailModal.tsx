@@ -1,3 +1,5 @@
+type ShippingChoice = { id: string | number; quantity: number; color: string; selected_piece_ids: string[] }
+import { variantCents } from '@/lib/mixedVariants'
 import { LOCAL_COVERAGE, requiresPersonalization } from '@/lib/storePurchase'
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import {
@@ -15,7 +17,7 @@ import {
   Boxes,
   Sparkles
 } from 'lucide-react'
-import { resolveImageUrl } from '@/lib/utils'
+import { getThumbnailUrl, resolveImageUrl } from '@/lib/utils'
 import { obtenerPrecioPorCantidad } from '@/lib/pricing'
 import { getKitFigureCount } from '@/lib/productKit'
 import { projectFreeShipping, type ShippingCartLine } from '@/lib/freeShipping'
@@ -43,6 +45,7 @@ export interface UnifiedStoreProduct {
   tipo?: string
   piezas?: {
     id: string
+    combinable?: boolean
     producto_id?: number
     cantidad?: number
     nombre: string
@@ -165,7 +168,7 @@ export interface ProductStoreDetailModalProps {
   isAdminView?: boolean
   onEdit?: (product: any) => void
   cartItems?: ShippingCartLine[]
-  quoteShipping?: (postalCode: string, selection: { id: string | number; quantity: number; color: string; selected_piece_ids: string[] }) => Promise<{ cost: number; service: string; days_min?: number; days_max?: number }>
+  quoteShipping?: (postalCode: string, selection: ShippingChoice | ShippingChoice[]) => Promise<{ cost: number; service: string; days_min?: number; days_max?: number }>
 }
 
 export function ProductStoreDetailModal({
@@ -185,19 +188,27 @@ export function ProductStoreDetailModal({
   const [personalizedName, setPersonalizedName] = useState('')
   const [postalCode, setPostalCode] = useState('')
   const [shippingResult, setShippingResult] = useState<{ key: string; message: string } | null>(null)
-  const [quantity, setQuantity] = useState(1)
+  const [count, setQuantity] = useState(1)
+  const [amounts, setAmounts] = useState<Record<string, number>>({})
+  const mixed = !!product?.piezas?.length && product.piezas.every(p => p.combinable === true && !p.producto_id)
+  const choices = mixed ? (product?.piezas ?? []).map(piece => ({
+    piece, key: piece.id || piece.nombre, qty: amounts[piece.id || piece.nombre] || 0,
+  })) : []
+  const selected = choices.filter(c => c.qty > 0)
+  const quantity = mixed ? selected.reduce((n, c) => n + c.qty, 0) : count
+  const prior = mixed ? cartItems.filter(i => i.combinable && String(i.id) === String(product?.id)).reduce((n,i) => n+i.qty, 0) : 0
   const [activeImage, setActiveImage] = useState<string>('')
   const [selectedColor, setSelectedColor] = useState<string>('')
   const [selectedPiezas, setSelectedPiezas] = useState<Record<string, boolean>>({})
   const [isShareModalOpen, setIsShareModalOpen] = useState(false)
 
   const isCombo = useMemo(() => {
-    if (!product) return false
+    if (!product || mixed) return false
     const cat = (product.category || product.raw?.categoria || product.raw?.categoria_nombre || '').toLowerCase()
     const isKitCat = cat.includes('kit') || cat.includes('combo')
     const hasComponents = Array.isArray(product.piezas) && product.piezas.some((p: any) => Boolean(p.producto_id))
     return isKitCat || product.tipo === 'combo' || product.tipo === 'kit' || hasComponents
-  }, [product])
+  }, [product, mixed])
 
   // Inicializar estado cuando se abre con un producto nuevo
   useEffect(() => {
@@ -207,6 +218,7 @@ export function ProductStoreDetailModal({
       setPersonalizedName('')
       setShippingResult(null)
       setQuantity(1)
+      setAmounts({})
 
       if (product.piezas && product.piezas.length > 0) {
         const initialMap: Record<string, boolean> = {}
@@ -256,7 +268,7 @@ export function ProductStoreDetailModal({
   // Calcular precio total si hay piezas seleccionadas
   const calculatedPrice = useMemo(() => {
     if (!product) return 0
-    if (isCombo) {
+    if (mixed || isCombo) {
       return product.price
     }
     if (product.piezas && product.piezas.length > 0) {
@@ -268,18 +280,19 @@ export function ProductStoreDetailModal({
       return 0
     }
     return product.price
-  }, [product, isCombo, selectedPiezas])
+  }, [product, mixed, isCombo, selectedPiezas])
 
-  const allPiecesSelected = isCombo || !product?.piezas?.length || product.piezas.every(p => selectedPiezas[p.id || p.nombre])
+  const allPiecesSelected = mixed || isCombo || !product?.piezas?.length || product.piezas.every(p => selectedPiezas[p.id || p.nombre])
   const quantityTiers = useMemo(() => (product?.precios_cantidad || [])
     .filter(t => Number.isInteger(Number(t.cantidad)) && Number(t.cantidad) > 0 && Number.isFinite(Number(t.precio)) && Number(t.precio) >= 0)
     .map(t => ({ cantidad: Number(t.cantidad), precio: Number(t.precio) }))
     .sort((a, b) => a.cantidad - b.cantidad), [product])
-  const selectionPrice = (allPiecesSelected ? obtenerPrecioPorCantidad(quantityTiers, quantity) : null) ?? calculatedPrice
+  const selectionPrice = (allPiecesSelected ? obtenerPrecioPorCantidad(quantityTiers, quantity + prior) : null) ?? calculatedPrice
   const money = (value: number) => '$' + value.toLocaleString('es-AR', { maximumFractionDigits: 2 })
 
   const cartSelection = useMemo(() => {
     if (!product) return null
+    if (mixed) return quantity ? { ...product, selectedPieceIds: [], basePrice: product.price, price: selectionPrice } : null
     if (isCombo) {
       return {
         ...(product.raw || product),
@@ -304,23 +317,25 @@ export function ProductStoreDetailModal({
       selectedPieceIds: pieces.length ? pieces.map(p => String(p.id || p.nombre)) : undefined,
       precios_cantidad: allPiecesSelected ? quantityTiers : [],
     }
-  }, [product, selectedPiezas, selectionPrice, calculatedPrice, allPiecesSelected, quantityTiers])
+  }, [product, mixed, quantity, selectedPiezas, selectionPrice, calculatedPrice, allPiecesSelected, quantityTiers])
   const needsPersonalization = Boolean(onAddToCart && product && requiresPersonalization(product.title))
   const name = needsPersonalization ? personalizedName.trim() : undefined
-  const shippingSelection = cartSelection ? {
+  const shippingSelection = mixed ? (selected.length ? selected.map(c => ({ id: product!.id, quantity: c.qty, color: "Estándar", selected_piece_ids: [c.key] })) : null) : cartSelection ? {
     id: cartSelection.id, quantity, color: selectedColor || 'Estándar',
     selected_piece_ids: cartSelection.selectedPieceIds || [],
   } : null
   const quoteKey = JSON.stringify([postalCode, shippingSelection])
-  const shippingGoal = cartSelection ? projectFreeShipping(cartItems, { ...cartSelection, personalizedName: name }, quantity, selectedColor || 'Estándar') : null
+  const shippingGoal = !mixed && cartSelection ? projectFreeShipping(cartItems, { ...cartSelection, personalizedName: name }, quantity, selectedColor || 'Estándar') : null
   const unitPrice = shippingGoal?.unitPrice ?? selectionPrice
-  const totalPrice = Math.round(unitPrice * quantity * 100) / 100
+  const totalPrice = mixed ? (variantCents(unitPrice, quantity + prior) - variantCents(unitPrice, prior)) / 100 : Math.round(unitPrice * quantity * 100) / 100
   const unitSaving = Math.max(0, calculatedPrice - unitPrice)
   const volumeQuantity = shippingGoal?.combinedQuantity ?? quantity
   const kitFigures = product ? getKitFigureCount(product) : null
 
   if (!isOpen || !product) return null
 
+  const photo = (url: string, size: number) => url.startsWith('https://makerworld.bblmw.com/')
+    ? getThumbnailUrl(url, size) : resolveImageUrl(url)
   const displayImage = activeImage || product.images[0] || product.image || ''
   const inStock = isProductInStock(product)
 
@@ -337,6 +352,16 @@ export function ProductStoreDetailModal({
     if (!onAddToCart) return
     const finalColor = selectedColor || 'Estándar'
     if (!cartSelection || (needsPersonalization && !name)) return
+    if (mixed) {
+      for (const {piece, key, qty} of selected) {
+        onAddToCart({ ...cartSelection, title: product.title + ' (' + piece.nombre + ')',
+          image: piece.imagen_url ? resolveImageUrl(piece.imagen_url) : product.image,
+          selectedPieceIds: [key], combinable: true, personalizedName: name,
+          weightGrams: product.raw?.weightGrams, precios_cantidad: quantityTiers }, qty, finalColor)
+      }
+      onClose()
+      return
+    }
     onAddToCart({ ...cartSelection, personalizedName: name, price: unitPrice }, quantity, finalColor)
     onClose()
   }
@@ -476,9 +501,9 @@ export function ProductStoreDetailModal({
 
             <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1" aria-live="polite">
               <strong className="text-3xl font-black tracking-tight text-slate-900">{money(unitPrice)}</strong>
-              <span className="text-sm text-slate-500">{product.piezas?.length ? 'por selección' : kitFigures ? 'por kit completo' : 'por unidad'}</span>
+              <span className="text-sm text-slate-500">{!mixed && product.piezas?.length ? 'por selección' : kitFigures ? 'por kit completo' : 'por unidad'}</span>
             </div>
-            {unitSaving > 0 && <p className="mt-1 text-sm font-bold text-emerald-700">Ahorrás {money(unitSaving)} {product.piezas?.length ? 'por selección' : kitFigures ? 'por kit completo' : 'por unidad'} con esta cantidad</p>}
+            {unitSaving > 0 && <p className="mt-1 text-sm font-bold text-emerald-700">Ahorrás {money(unitSaving)} {!mixed && product.piezas?.length ? 'por selección' : kitFigures ? 'por kit completo' : 'por unidad'} con esta cantidad</p>}
 
             {!!shippingGoal?.existingQuantity && <p className="mt-1 text-xs leading-relaxed text-slate-500">Se suman a las {shippingGoal.existingQuantity} {kitFigures ? 'kits' : 'unidades'} de esta misma opción que ya tenés en el carrito.</p>}
             {needsPersonalization && <div className="mt-4 space-y-2">
@@ -487,7 +512,7 @@ export function ProductStoreDetailModal({
               <p className="text-xs text-slate-600">Foto por WhatsApp. Si pagás online, adjuntala después con el número de pedido. Si coordinás por WhatsApp, adjuntala en el mismo chat.</p>
             </div>}
 
-            {quantityTiers.length > 0 && allPiecesSelected && (
+            {!mixed && quantityTiers.length > 0 && allPiecesSelected && (
               <section className="mt-4 rounded-2xl border border-teal-200 bg-teal-50 p-3 sm:p-4" aria-label="Descuentos por cantidad">
                 <h3 className="text-sm font-extrabold text-teal-950">Llevá más, pagá menos</h3>
                 <p className="mt-1 text-xs text-teal-800">Elegí una cantidad. El descuento se aplica automáticamente.</p>
@@ -497,16 +522,50 @@ export function ProductStoreDetailModal({
                     const saving = Math.max(0, calculatedPrice - tier.precio)
                     return <button key={`${tier.cantidad}-${index}`} type="button" onClick={() => setQuantity(Math.max(1, tier.cantidad - (shippingGoal?.existingQuantity || 0)))} aria-label={`${shippingGoal?.existingQuantity ? 'Alcanzar' : 'Elegir'} ${tier.cantidad} ${kitFigures ? 'kits' : 'unidades'}`} aria-pressed={active}
                       className={`min-h-14 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border p-3 text-left cursor-pointer transition ${active ? 'border-teal-600 bg-white ring-1 ring-teal-600' : 'border-teal-200 bg-white/70 hover:bg-white'}`}>
-                      <span className="text-sm font-bold text-teal-950">Desde {tier.cantidad} {kitFigures ? 'kits' : 'unidades'} <span className="font-normal">· {money(tier.precio)} {product.piezas?.length ? 'por selección' : kitFigures ? 'por kit' : 'c/u'}</span></span>
-                      {saving > 0 && <span className="text-xs font-bold text-emerald-700">Ahorrás {money(saving)} {product.piezas?.length ? 'por selección' : kitFigures ? 'por kit completo' : 'por unidad'}</span>}
+                      <span className="text-sm font-bold text-teal-950">Desde {tier.cantidad} {kitFigures ? 'kits' : 'unidades'} <span className="font-normal">· {money(tier.precio)} {!mixed && product.piezas?.length ? 'por selección' : kitFigures ? 'por kit' : 'c/u'}</span></span>
+                      {saving > 0 && <span className="text-xs font-bold text-emerald-700">Ahorrás {money(saving)} {!mixed && product.piezas?.length ? 'por selección' : kitFigures ? 'por kit completo' : 'por unidad'}</span>}
                     </button>
                   })}
                 </div>
               </section>
             )}
 
+            {mixed && <section className="mt-4 space-y-3" aria-label="Variantes combinables">
+              <h3 className="text-base font-extrabold text-slate-900">Elegí tus variantes</h3>
+              <div className="rounded-xl bg-teal-50 p-3 text-sm text-teal-950">
+                <p>Podés combinar o repetir. Todas las unidades de este artículo suman.</p>
+                {quantityTiers.map(t => <p className="mt-1 font-bold" key={t.cantidad}>
+                  {t.cantidad} por {money(variantCents(t.precio, t.cantidad) / 100)} · Desde {t.cantidad} unidades, {money(t.precio)} c/u
+                </p>)}
+                {prior > 0 && <p>Ya tenés {prior} en el carrito.</p>}
+                {quantityTiers.filter(t => t.cantidad > quantity + prior).slice(0,1).map(t =>
+                  <p key={t.cantidad} aria-live="polite">Sumá {t.cantidad - quantity - prior} más para alcanzar el descuento.</p>)}
+              </div>
+              <div className="divide-y divide-slate-200">
+                {choices.map(({piece, key, qty}) => {
+                  const update = (n: number) => setAmounts(prev => ({ ...prev, [key]: Math.min(1000, Math.max(0, Math.trunc(n) || 0)) }))
+                  return <div key={key} className={'flex items-center gap-2 py-2 ' + (qty ? 'bg-teal-50' : '')}>
+                    {piece.imagen_url && <button type="button" aria-label={'Ver foto de ' + piece.nombre}
+                      onClick={() => {
+                        setActiveImage(photo(piece.imagen_url!, 800))
+                        if (window.innerWidth < 1024) dialogRef.current?.querySelector('[data-testid="product-detail-content"]')?.scrollTo({ top: 0 })
+                      }}>
+                      <img src={photo(piece.imagen_url,160)} onError={e => { const fallback = resolveImageUrl(piece.imagen_url!); if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback }} alt={piece.nombre} className="h-16 w-16 rounded-xl object-contain" />
+                    </button>}
+                    <span className="min-w-0 flex-1 break-words text-sm font-bold">{piece.nombre}</span>
+                    <div className="flex shrink-0 items-center rounded-xl border border-slate-200 bg-white">
+                      <button type="button" className="h-11 w-10 text-xl" disabled={!qty} aria-label={'Restar ' + piece.nombre} onClick={() => update(qty-1)}>−</button>
+                      <input aria-label={'Cantidad de ' + piece.nombre} className="w-9 text-center font-bold" inputMode="numeric" value={qty || ''} placeholder="0"
+                        onFocus={e => e.target.select()} onChange={e => update(Number(e.target.value))} />
+                      <button type="button" className="h-11 w-10 text-xl" disabled={qty >= 1000} aria-label={'Sumar ' + piece.nombre} onClick={() => update(qty+1)}>+</button>
+                    </div>
+                  </div>
+                })}
+              </div>
+            </section>}
+
             {/* Opciones de Colores */}
-            {product.colors && product.colors.length > 0 && (
+            {!mixed && product.colors && product.colors.length > 0 && (
               <div className="mt-4">
                 <label className="text-xs font-bold text-slate-800 block mb-1.5">
                   Color de Impresión (PLA):{' '}
@@ -623,7 +682,7 @@ export function ProductStoreDetailModal({
             )}
 
             {/* Selección de Piezas estándar si NO es combo */}
-            {!isCombo && product.piezas && product.piezas.length > 0 && (
+            {!mixed && !isCombo && product.piezas && product.piezas.length > 0 && (
               <div className="mt-4 bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-100/90 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-black text-indigo-950 flex items-center gap-1.5 tracking-wide">
@@ -727,14 +786,16 @@ export function ProductStoreDetailModal({
           {/* Compra siempre visible, fuera del contenido desplazable */}
           <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-6 shadow-[0_-4px_20px_#0f172a08]" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}>
             <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-3 sm:flex sm:items-center sm:justify-between">
-              <div>
+              {mixed ? <div className="text-sm font-bold text-teal-800">
+                {quantity && unitSaving > 0 ? 'Ahorrás ' + money(quantity * product.price - totalPrice) : 'A elección'}
+              </div> : <div>
                 <label htmlFor="product-detail-quantity" className="mb-1 block text-xs font-bold text-slate-600">{kitFigures ? 'Cantidad de kits' : 'Cantidad'}</label>
                 <div className="flex h-11 items-center rounded-xl border border-slate-300 bg-white">
                   <button type="button" aria-label={kitFigures ? 'Restar un kit' : 'Restar una unidad'} disabled={quantity <= 1} onClick={() => setQuantity(q => Math.max(1, q - 1))} className="h-11 w-11 flex items-center justify-center disabled:opacity-30 cursor-pointer"><Minus className="h-4 w-4" /></button>
                   <input id="product-detail-quantity" type="number" min="1" step="1" inputMode="numeric" value={quantity} onChange={e => setQuantity(Number.isFinite(e.target.valueAsNumber) ? Math.max(1, Math.trunc(e.target.valueAsNumber)) : 1)} className="h-10 w-14 min-w-0 appearance-none bg-transparent text-center text-base font-bold text-slate-900 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
                   <button type="button" aria-label={kitFigures ? 'Sumar un kit' : 'Sumar una unidad'} onClick={() => setQuantity(q => q + 1)} className="h-11 w-11 flex items-center justify-center cursor-pointer"><Plus className="h-4 w-4" /></button>
                 </div>
-              </div>
+              </div>}
               <div className="min-w-0 text-right sm:text-left" aria-live="polite" data-testid="product-detail-total">
                 <span className="text-xs text-slate-500 block">Total · {quantity} {kitFigures ? (quantity === 1 ? 'kit' : 'kits') : (quantity === 1 ? 'unidad' : 'unidades')}</span>
                 {kitFigures && <span className="block text-xs text-cyan-800">{quantity * kitFigures} figuras en total</span>}

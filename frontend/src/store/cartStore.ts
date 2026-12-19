@@ -1,3 +1,4 @@
+import { repriceVariants } from '@/lib/mixedVariants'
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import { getKitFigureCount } from '@/lib/productKit'
@@ -10,6 +11,7 @@ export interface CartItem {
   figuras_por_kit?: number | null
   basePrice?: number
   selectedPieceIds?: string[]
+  combinable?: boolean
   personalizedName?: string
   image: string
   color: string
@@ -28,6 +30,7 @@ interface CartState {
       figuras_por_kit?: number | null
       basePrice?: number
       selectedPieceIds?: string[]
+      combinable?: boolean
       personalizedName?: string
       image: string
       weightGrams?: number
@@ -63,21 +66,22 @@ export const useCartStore = create<CartState>()(
             const newQty = existing.qty + qty
             const tierPrice = obtenerPrecioPorCantidad(existing.precios_cantidad || escalas, newQty) ?? (existing.basePrice ?? basePrice)
             return {
-              cart: state.cart.map((item) =>
+              cart: repriceVariants(state.cart.map((item) =>
                 item === existing
-                  ? { ...item, qty: newQty, price: tierPrice, figuras_por_kit: getKitFigureCount(product) ?? 0 }
+                  ? { ...item, ...(product.combinable ? {basePrice, precios_cantidad: escalas} : {}), qty: newQty, price: tierPrice, figuras_por_kit: getKitFigureCount(product) ?? 0 }
                   : item
-              ),
+              )),
             }
           }
 
           const tierPrice = obtenerPrecioPorCantidad(escalas, qty) ?? basePrice
           return {
-            cart: [
+            cart: repriceVariants([
               ...state.cart,
               {
                 id: product.id,
                 selectedPieceIds: product.selectedPieceIds,
+                combinable: product.combinable,
                 personalizedName: product.personalizedName,
                 title: product.title,
                 figuras_por_kit: getKitFigureCount(product) ?? 0,
@@ -92,14 +96,14 @@ export const useCartStore = create<CartState>()(
                     : 120,
                 qty: qty,
               },
-            ],
+            ]),
           }
         })
       },
 
       updateCartQty: (id, color, delta, selectedPieceIds, personalizedName) => {
         set((state) => ({
-          cart: state.cart
+          cart: repriceVariants(state.cart
             .map((item) => {
               if (item.id === id && item.color === color && item.personalizedName === personalizedName && variantKey(item.selectedPieceIds) === variantKey(selectedPieceIds)) {
                 const newQty = item.qty + delta
@@ -110,13 +114,13 @@ export const useCartStore = create<CartState>()(
               }
               return item
             })
-            .filter(Boolean) as CartItem[],
+            .filter(Boolean) as CartItem[]),
         }))
       },
 
       removeCartItem: (id, color, selectedPieceIds, personalizedName) => {
         set((state) => ({
-          cart: state.cart.filter((item) => !(item.id === id && item.color === color && item.personalizedName === personalizedName && variantKey(item.selectedPieceIds) === variantKey(selectedPieceIds))),
+          cart: repriceVariants(state.cart.filter((item) => !(item.id === id && item.color === color && item.personalizedName === personalizedName && variantKey(item.selectedPieceIds) === variantKey(selectedPieceIds)))),
         }))
       },
 

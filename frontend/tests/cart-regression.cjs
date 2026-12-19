@@ -12,7 +12,8 @@ function compile(file,requireFn=require){
 }
 const pricing=compile('lib/pricing.ts');
 const productKit=compile('lib/productKit.ts');
-const {useCartStore}=compile('store/cartStore.ts',name=>name==='@/lib/pricing'?pricing:name==='@/lib/productKit'?productKit:require(name));
+const mixed=compile('lib/mixedVariants.ts',name=>name==='./pricing'?pricing:require(name));
+const {useCartStore}=compile('store/cartStore.ts',name=>name==='@/lib/mixedVariants'?mixed:name==='@/lib/pricing'?pricing:name==='@/lib/productKit'?productKit:require(name));
 const product={id:113,title:'Pieza A',price:2000,image:'/test.png',selectedPieceIds:['a']};
 useCartStore.getState().addToCart(product,1,'Blanco');
 useCartStore.getState().addToCart({...product,title:'Pieza B',price:3000,selectedPieceIds:['b']},1,'Blanco');
@@ -59,3 +60,24 @@ assert.equal(useCartStore.getState().cart[1].qty,1);
 useCartStore.getState().removeCartItem(113,'Blanco',['a'],'Ana');
 assert.equal(useCartStore.getState().cart[0].personalizedName,'Luz');
 console.log('OK: dos nombres del mismo producto mantienen líneas independientes.');
+const store=useCartStore.getState;
+store().clearCart();
+const figure=(id,name)=>({id,title:name,price:7000,image:'',combinable:true,selectedPieceIds:[name],
+  precios_cantidad:[{cantidad:3,precio:6333.333333},{cantidad:10,precio:6000}]});
+const subtotal=id=>store().cart.filter(i=>i.id===id).reduce((sum,i)=>sum+Math.round(i.price*i.qty*100),0)/100;
+store().addToCart(figure(269,'Steve'),2,'Estándar');
+store().addToCart(figure(270,'Alex'),1,'Estándar');
+assert.equal(subtotal(269),14000);
+store().addToCart(figure(269,'Creeper'),1,'Estándar');
+assert.equal(subtotal(269),19000);
+assert.equal(subtotal(270),7000);
+store().updateCartQty(269,'Estándar',1,['Steve']);
+assert.equal(subtotal(269),25333.33);
+store().removeCartItem(269,'Estándar',['Steve']);
+assert.equal(subtotal(269),7000);
+store().addToCart(figure(269,'Alex'),1,'Estándar');
+store().addToCart(figure(269,'Steve'),1,'Estándar');
+assert.equal(subtotal(269),19000);
+store().addToCart(figure(269,'Steve'),7,'Estándar');
+assert.equal(subtotal(269),60000);
+console.log('OK: variantes combinadas, aislamiento, escalas, reversión y centavos.');

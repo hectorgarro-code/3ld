@@ -72,6 +72,7 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
 
   const [imagesBase64, setImagesBase64] = useState<string[]>([])
   const [selectedColors, setSelectedColors] = useState<string[]>([])
+  const [mix, setMix] = useState(false)
   const [piezas, setPiezas] = useState<ProductoPieza[]>([])
   const [preciosCantidad, setPreciosCantidad] = useState<{ cantidad: number; precio: number }[]>([])
   const [estructuraPrecioId, setEstructuraPrecioId] = useState<number | null>(null)
@@ -249,6 +250,7 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
           if (Array.isArray(parsed)) existingPiezas = parsed
         } catch (e) {}
       }
+      setMix(existingPiezas.length > 0 && existingPiezas.every(p => p.combinable === true))
       setPiezas(existingPiezas)
 
       let existingPreciosCantidad: { cantidad: number; precio: number }[] = []
@@ -264,6 +266,7 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
       setEstructuraPrecioId(p.estructura_precio_id ? Number(p.estructura_precio_id) : null)
     } else if (isOpen && !producto) {
       setSelectedColors([])
+      setMix(false)
       setPiezas([])
       setPreciosCantidad([])
       setEstructuraPrecioId(null)
@@ -433,7 +436,9 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
         ...data,
         figuras_por_kit: piezas.some(p => p.nombre.trim()) ? 0 : data.figuras_por_kit,
         colores: selectedColors,
-        piezas: piezas.filter((p) => p.nombre.trim() !== ''),
+        piezas: piezas.filter((p) => p.nombre.trim() !== '').map(p => mix
+          ? { ...p, combinable: true, precio: Number(data.precio_venta) }
+          : { ...p, combinable: undefined }),
         precios_cantidad: preciosCantidad
           .filter((pc) => Number(pc.cantidad) > 0 && Number(pc.precio) >= 0)
           .sort((a, b) => Number(a.cantidad) - Number(b.cantidad)),
@@ -871,6 +876,13 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
                   <p className="text-[11px] text-slate-600">
                     Si este producto se compone de varias piezas que el cliente puede seleccionar individualmente (ej. Sets de decoración, juegos con piezas opcionales), agregalas acá con su precio.
                   </p>
+                  {!piezas.some(p => 'producto_id' in p && p.producto_id) && (
+                    <label className="block rounded-xl border border-teal-200 bg-white p-3 text-sm font-bold text-teal-950">
+                      <input type="checkbox" checked={mix} onChange={e => setMix(e.target.checked)} className="mr-2" />
+                      Variantes combinables con precio por cantidad
+                      <span className="mt-1 block text-xs font-normal">Cada variante usa el precio del artículo. La tienda suma las cantidades de todas las variantes para aplicar la escala.</span>
+                    </label>
+                  )}
 
                   <div className="my-3 rounded-xl border border-indigo-200 bg-white p-3">
                     <label htmlFor="figuras-por-kit" className="block text-sm font-bold text-slate-800">Figuras por kit completo</label>
@@ -941,7 +953,7 @@ export function ProductoFormModal({ isOpen, onClose, producto, isDuplicate, init
                               <input
                                 type="number"
                                 placeholder="Venta ($)"
-                                value={pieza.precio}
+                                disabled={mix} value={mix ? watch('precio_venta') : pieza.precio}
                                 onChange={(e) => {
                                   const copy = [...piezas]
                                   copy[idx].precio = parseFloat(e.target.value) || 0

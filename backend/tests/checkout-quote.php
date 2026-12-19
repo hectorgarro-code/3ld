@@ -31,3 +31,16 @@ $withoutAddress = ['method'=>'shipping','provider'=>'local','postal_code'=>'7111
 verify($quote->calculate([['id'=>1,'quantity'=>1]],$withoutAddress,false)['shipping']['provider']==='local','Carrito cotiza antes de pedir la dirección');
 rejected(fn()=>$quote->calculate([['id'=>1,'quantity'=>1]],$withoutAddress),'Pago exige la dirección de envío');
 echo "Cotizaciones verificadas sin red, clientes ni pedidos reales.\n";
+
+$variants = array_map(static fn($key) => ['id'=>$key,'nombre'=>$key,'combinable'=>true,'precio'=>7000], ['Steve','Alex','Creeper']);
+foreach ([5,6] as $pid) $insert->execute([$pid,'Minecraft',1,1,1,7000,null,json_encode($variants),json_encode([['cantidad'=>3,'precio'=>6333.333333]]),48,null]);
+$line = static fn($name,$qty=1,$pid=5) => ['id'=>$pid,'quantity'=>$qty,'selected_piece_ids'=>[$name],'unit_price'=>1];
+foreach ([[2,0,0,14000],[2,0,1,19000],[1,1,1,19000],[3,0,0,19000],[2,1,1,25333.33],[5,1,0,38000]] as [$a,$b,$c,$target]) {
+    $list = array_values(array_filter([$line('Steve',$a),$line('Alex',$b),$line('Creeper',$c)],static fn($l)=>$l['quantity']));
+    $res = $quote->calculate($list,$pickup);
+    verify($res['total']==$target && round(array_sum(array_column($res['items'],'line_total')),2)==$target
+        && $res['items'][0]['quantity']==$a && str_contains($res['items'][0]['title'],'Steve'), "Variantes $a + $b + $c = $target");
+}
+verify($quote->calculate([$line('Steve',2),$line('Alex',1,6)],$pickup)['total']==21000,'Otros productos no activan la escala');
+rejected(fn()=>$quote->calculate([['id'=>5,'quantity'=>1,'selected_piece_ids'=>['Steve','Alex']]],$pickup),'Impide agrupar dos variantes como una unidad');
+rejected(fn()=>$quote->calculate([$line('Desconocido')],$pickup),'Valida la variante en el servidor');

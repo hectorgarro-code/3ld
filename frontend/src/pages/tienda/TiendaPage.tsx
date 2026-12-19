@@ -531,11 +531,11 @@ export default function TiendaPage({ homepage = false }: { homepage?: boolean })
   })), [cart]);
   const personalizationNotes = cart.map(personalizationSummary).filter(Boolean).join('\n');
   const hasPendingPersonalization = cart.some(item => requiresPersonalization(item.title) && !item.personalizedName);
-  const quoteProductShipping = async (postalCode: string, selection: { id: string | number; quantity: number; color: string; selected_piece_ids: string[] }) => {
+  const quoteProductShipping = async (postalCode: string, selection: typeof checkoutItems | (typeof checkoutItems)[number]) => {
     const provider = localDeliveryPostalCodes.includes(postalCode) ? 'local' : 'correo';
     if (provider === 'correo' && !correoEnabled) throw new Error('Envío fuera de cobertura. Podés consultar por WhatsApp.');
     const { data } = await api.post('/tienda/checkout/cotizar', {
-      items: [selection],
+      items: Array.isArray(selection) ? selection : [selection],
       envio: { method: 'shipping', provider, postal_code: postalCode },
     });
     return data.data.shipping as CheckoutShipping;

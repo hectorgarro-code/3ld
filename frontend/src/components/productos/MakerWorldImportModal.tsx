@@ -80,6 +80,7 @@ export function MakerWorldImportModal({ isOpen, onClose, onSuccess }: Props) {
   const [stockMinimo, setStockMinimo] = useState<number>(1)
   const [esTienda, setEsTienda] = useState<boolean>(true)
   const [archivoUrl, setArchivoUrl] = useState<string>('')
+  const [mix, setMix] = useState(false)
   const [piezas, setPiezas] = useState<ProductoPieza[]>([])
   const [preciosCantidad, setPreciosCantidad] = useState<{ cantidad: number; precio: number }[]>([])
   const [saving, setSaving] = useState(false)
@@ -142,6 +143,7 @@ export function MakerWorldImportModal({ isOpen, onClose, onSuccess }: Props) {
         setSubcategoria(savedSubcat)
       }
     } else {
+      setMix(false)
       setPiezas([])
       setPreciosCantidad([])
     }
@@ -156,6 +158,7 @@ export function MakerWorldImportModal({ isOpen, onClose, onSuccess }: Props) {
     setLoading(true)
     setErrorMsg(null)
     setImportedData(null)
+    setMix(false)
     setPiezas([])
 
     try {
@@ -267,7 +270,9 @@ export function MakerWorldImportModal({ isOpen, onClose, onSuccess }: Props) {
         categoria_id: categoriaId,
         categoria_secundaria_id: categoriaSecundariaId || undefined,
         subcategoria: subcategoria.trim() || undefined,
-        piezas: piezas.filter((p) => p.nombre.trim() !== ''),
+        piezas: piezas.filter((p) => p.nombre.trim() !== '').map(p => mix
+          ? { ...p, combinable: true, precio: Number(precioVenta) }
+          : { ...p, combinable: undefined }),
         precios_cantidad: preciosCantidad
           .filter((p) => Number(p.cantidad) > 0 && Number(p.precio) >= 0)
           .sort((a, b) => Number(a.cantidad) - Number(b.cantidad)),
@@ -797,6 +802,13 @@ export function MakerWorldImportModal({ isOpen, onClose, onSuccess }: Props) {
                   <p className="text-[11px] text-slate-600">
                     Si este producto se compone de varias piezas que el cliente puede seleccionar individualmente (ej. Sets de decoración, juegos con piezas opcionales), agregalas acá con su precio.
                   </p>
+                  {!piezas.some(p => 'producto_id' in p && p.producto_id) && (
+                    <label className="block rounded-xl border border-teal-200 bg-white p-3 text-sm font-bold text-teal-950">
+                      <input type="checkbox" checked={mix} onChange={e => setMix(e.target.checked)} className="mr-2" />
+                      Variantes combinables con precio por cantidad
+                      <span className="mt-1 block text-xs font-normal">Cada variante usa el precio del artículo. La tienda suma las cantidades de todas las variantes para aplicar la escala.</span>
+                    </label>
+                  )}
 
                   {piezas.length > 0 && (
                     <div className="space-y-2.5">
@@ -858,7 +870,7 @@ export function MakerWorldImportModal({ isOpen, onClose, onSuccess }: Props) {
                               <input
                                 type="number"
                                 placeholder="Venta ($)"
-                                value={pieza.precio}
+                                disabled={mix} value={mix ? precioVenta : pieza.precio}
                                 onChange={(e) => {
                                   const copy = [...piezas]
                                   copy[idx].precio = parseFloat(e.target.value) || 0

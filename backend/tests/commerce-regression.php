@@ -17,7 +17,17 @@ check(PaymentVerification::matchesApprovedOrder($payment, $order), 'Pago aprobad
 foreach (['status'=>'pending','currency_id'=>'USD','transaction_amount'=>1,'external_reference'=>'18'] as $key=>$value) {
     check(!PaymentVerification::matchesApprovedOrder(array_replace($payment, [$key=>$value]), $order), "Pago inválido rechazado: $key");
 }
-$db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+// Match MySQL's missing-table SQLSTATE for the optional account tables in this SQLite fixture.
+class CommerceFixture extends PDO {
+    public function query(string $query, ?int $fetchMode=null, mixed ...$args): PDOStatement|false {
+        try { return parent::query($query,$fetchMode,...$args); }
+        catch (PDOException $e) {
+            if (!str_contains($e->getMessage(),'no such table: cc_aperturas')) throw $e;
+            throw new class extends PDOException { protected $code = '42S02'; };
+        }
+    }
+}
+$db = new CommerceFixture('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
 $db->exec('CREATE TABLE clientes(id INTEGER,nombre TEXT,email TEXT,telefono TEXT,empresa TEXT,direccion TEXT);
 CREATE TABLE pedidos(id INTEGER,cliente_id INTEGER,total REAL,estado TEXT,numero_pedido TEXT,subtotal REAL,descuento_pct REAL,impuesto_pct REAL,fecha_entrega_estimada TEXT,fecha_entrega_real TEXT,notas TEXT,created_at TEXT,updated_at TEXT,saldo_pendiente REAL,mercadopago_status TEXT,mercadopago_preference_id TEXT);
 CREATE TABLE pedido_origen(pedido_id INTEGER,origen TEXT,compra TEXT,pago_at TEXT,atendido_at TEXT,aviso_enviado_at TEXT,aviso_intentos INTEGER,stock_pendiente INTEGER);
@@ -57,10 +67,10 @@ foreach (['getXml'=>'in stock','getGoogleXml'=>'in_stock'] as $method=>$availabi
 $publicDb = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
 $columns = ['id INTEGER','nombre TEXT','subcategoria TEXT','descripcion TEXT','tipo TEXT','precio_venta REAL','precio_oferta REAL','stock_actual REAL','estado_stock TEXT','imagen_url TEXT','imagenes TEXT','colores TEXT','piezas TEXT','peso_gramos REAL','dimensiones TEXT','alto_mm REAL','ancho_mm REAL','profundidad_mm REAL','es_destacado INTEGER','categoria_id INTEGER','categoria_secundaria_id INTEGER','seo_title TEXT','seo_description TEXT','activo INTEGER','es_vendible INTEGER','es_tienda INTEGER','precios_cantidad TEXT','figuras_por_kit INTEGER','estructura_precio_id INTEGER'];
 $publicDb->exec('CREATE TABLE productos('.implode(',', $columns).'); CREATE TABLE categorias_producto(id INTEGER,nombre TEXT,parent_id INTEGER); CREATE TABLE estructuras_precio_cantidad (id INTEGER, escalas TEXT)');
-$pieces = json_encode([['id'=>'x','nombre'=>'Pieza','precio'=>2500,'precio_costo'=>800,'dato_interno'=>'privado']]);
+$pieces = json_encode([['id'=>'x','nombre'=>'Pieza','combinable'=>true,'precio'=>2500,'precio_costo'=>800,'dato_interno'=>'privado']]);
 $publicDb->prepare('INSERT INTO productos(id,nombre,precio_venta,activo,es_tienda,es_vendible,piezas) VALUES(113,?,2500,1,1,1,?)')->execute(['Producto', $pieces]);
 $public = (new App\Repositories\TiendaRepository($publicDb))->getProductosPublicos()[0];
-check($public['piezas'][0]['precio'] === 2500 && !array_key_exists('precio_costo',$public['piezas'][0]) && !array_key_exists('dato_interno',$public['piezas'][0]), 'API pública conserva precio y oculta campos internos de piezas');
+check($public['piezas'][0]['combinable'] === true && $public['piezas'][0]['precio'] === 2500 && !array_key_exists('precio_costo',$public['piezas'][0]) && !array_key_exists('dato_interno',$public['piezas'][0]), 'API pública conserva precio y oculta campos internos de piezas');
 check(str_contains($publicDb->query('SELECT piezas FROM productos')->fetchColumn(),'precio_costo'), 'Sanitización no altera los costos administrativos guardados');
 $capi = new App\Services\MetaCapiService(['meta'=>['access_token'=>'test-only-never-used']]);
 check(!$capi->sendPurchaseEvent(['id'=>17,'total'=>100,'mercadopago_status'=>'pending'],[])['success'], 'CAPI rechaza compra pendiente antes de realizar llamadas');

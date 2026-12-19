@@ -143,7 +143,7 @@ class TiendaRepository
                 if (!empty($item['piezas'])) {
                     $decP = is_string($item['piezas']) ? json_decode($item['piezas'], true) : $item['piezas'];
                     $rawPiezas = is_array($decP) ? array_values($decP) : [];
-                    $allowedFields = ['id', 'producto_id', 'nombre', 'precio', 'precio_original', 'cantidad', 'medidas', 'imagen_url'];
+                    $allowedFields = ['id', 'producto_id', 'nombre', 'precio', 'precio_original', 'cantidad', 'medidas', 'imagen_url', 'combinable'];
                     $sanitizedPiezas = [];
                     foreach ($rawPiezas as $p) {
                         if (is_array($p)) {

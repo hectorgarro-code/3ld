@@ -17,6 +17,8 @@ final class CheckoutQuote
         $query = $this->db->prepare('SELECT * FROM productos WHERE id = ? LIMIT 1');
         $validated = []; $subtotal = 0; $weight = 0;
         $volume = 0; $longest = 0; $widest = 0; $tallest = 0;
+        // Only validated lines of an explicitly enabled product share a tier.
+        $groups = [];
         foreach ($items as $item) {
             if (!is_array($item)) throw new InvalidArgumentException('Artículo inválido.');
             $id = filter_var($item['id'] ?? null, FILTER_VALIDATE_INT);
@@ -43,6 +45,11 @@ final class CheckoutQuote
                 }
                 $selection = [];
             }
+            $mixed = !$isCombo && $pieces && count(array_filter($pieces,
+                static fn($piece) => ($piece['combinable'] ?? false) === true)) === count($pieces);
+            if ($mixed && count($selection) !== 1) {
+                throw new InvalidArgumentException('Elegí una variante por renglón y su cantidad.');
+            }
             if ($pieces && !$isCombo) {
                 if (!$selection) throw new InvalidArgumentException('Volvé a agregar el producto y elegí sus piezas.');
                 $selected = [];
@@ -51,13 +58,15 @@ final class CheckoutQuote
                     if (in_array($key, $selection, true)) $selected[$key] = $piece;
                 }
                 if (count($selected) !== count($selection)) throw new InvalidArgumentException('Una pieza seleccionada ya no existe.');
+                $basePrice = $price;
                 $price = 0;
                 foreach ($selected as $piece) {
                     $piecePrice = (float)($piece['precio'] ?? 0);
                     if (!is_finite($piecePrice) || $piecePrice <= 0) throw new InvalidArgumentException('Una pieza necesita cotización del taller.');
                     $price += $piecePrice;
                 }
-                $all = count($selected) === count($pieces);
+                if ($mixed) $price = $basePrice;
+                $all = $mixed || count($selected) === count($pieces);
                 $title .= ' (' . implode(', ', array_column($selected, 'nombre')) . ')';
             } elseif ($selection) throw new InvalidArgumentException('El producto no tiene esas piezas.');
             if ($all && $sale > 0 && $sale < (float)($product['precio_venta'] ?? 0)) $price = $sale;
@@ -72,8 +81,15 @@ final class CheckoutQuote
                         }
                     } catch (\Throwable $e) {}
                 }
+                $tiers = self::decode($product['precios_cantidad'] ?? []);
+                if ($mixed) {
+                    $groups[$id]['lines'][] = count($validated);
+                    $groups[$id]['quantity'] = ($groups[$id]['quantity'] ?? 0) + $qty;
+                    $groups[$id]['tiers'] = $tiers;
+                    $groups[$id]['base'] = $price;
+                }
                 $best = 0;
-                foreach (self::decode($product['precios_cantidad'] ?? []) as $tier) {
+                foreach ($mixed ? [] : $tiers as $tier) {
                     $minimum = (int)($tier['cantidad'] ?? 0); $tierPrice = (float)($tier['precio'] ?? -1);
                     if ($minimum > $best && $minimum <= $qty && $tierPrice >= 0 && is_finite($tierPrice)) {
                         $best = $minimum; $price = $tierPrice;
@@ -96,6 +112,32 @@ final class CheckoutQuote
             $widest = max($widest, $width);
             $tallest = max($tallest, $height);
             $volume += ($height > 0 ? $height * $width * $length : 850) * $qty;
+        }
+        foreach ($groups as $group) {
+            $price = $group['base'];
+            $best = 0;
+            foreach ($group['tiers'] as $tier) {
+                $minimum = (int)($tier['cantidad'] ?? 0);
+                $candidate = (float)($tier['precio'] ?? 0);
+                if ($minimum > $best && $minimum <= $group['quantity'] && $candidate > 0 && is_finite($candidate)) {
+                    $price = $candidate;
+                    $best = $minimum;
+                }
+            }
+            // Round cumulative totals, so the cents sum exactly even across different characters.
+            $seen = 0;
+            $previous = 0;
+            foreach ($group['lines'] as $index) {
+                $qty = $validated[$index]['quantity'];
+                $seen += $qty;
+                $next = (int)round($price * 100 * $seen);
+                $line = $next - $previous;
+                if ($line <= 0) throw new InvalidArgumentException('Revisá el precio de la variante.');
+                $subtotal += $line - (int)round($validated[$index]['unit_price'] * 100) * $qty;
+                $validated[$index]['unit_price'] = $line / (100 * $qty);
+                $validated[$index]['line_total'] = $line / 100;
+                $previous = $next;
+            }
         }
         $subtotal = $subtotal / 100;
         $delivery = $shipping['method'] ?? '';
