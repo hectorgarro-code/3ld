@@ -49,6 +49,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 // Lazy pages
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage'))
 const DashboardPage = lazy(() => import('@/pages/DashboardPage'))
+const InformesPage = lazy(() => import('@/pages/ventas/InformesPage'))
 const VentasPage = lazy(() => import('@/pages/ventas/VentasPage'))
 const PedidosTiendaPage = lazy(() => import('@/pages/ventas/PedidosTiendaPage'))
 const PosPage = lazy(() => import('@/pages/ventas/PosPage'))
@@ -220,6 +221,10 @@ export const router = createBrowserRouter([
             <ProduccionPage />
           </Suspense>
         ),
+      },
+      {
+        path: 'informes/ventas',
+        element: <Suspense fallback={<PageLoader />}><InformesPage /></Suspense>,
       },
       {
         path: 'produccion/consolidada',

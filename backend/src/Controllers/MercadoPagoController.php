@@ -386,6 +386,11 @@ class MercadoPagoController
                     $desc = $vIt['title'] . (!empty($vIt['color']) ? " (Color: {$vIt['color']})" : '');
 
                     $stmtItem->execute([$pedidoId, $vIt['prod_id'], mb_substr($desc, 0, 300), $itQty, $itPrice, $itSub, $vIt['color'] ?? null]);
+                    if (!empty($vIt['variantes'])) {
+                        $compra['variantes'][(int)$this->db->lastInsertId()] = [
+                            'producto' => $vIt['prod_id'], 'piezas' => $vIt['variantes'],
+                        ];
+                    }
                 }
 
                 if ($costoEnvio > 0) {

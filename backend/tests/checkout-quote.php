@@ -39,6 +39,7 @@ foreach ([[2,0,0,14000],[2,0,1,19000],[1,1,1,19000],[3,0,0,19000],[2,1,1,25333.3
     $list = array_values(array_filter([$line('Steve',$a),$line('Alex',$b),$line('Creeper',$c)],static fn($l)=>$l['quantity']));
     $res = $quote->calculate($list,$pickup);
     verify($res['total']==$target && round(array_sum(array_column($res['items'],'line_total')),2)==$target
+        && $res['items'][0]['variantes']===[['id'=>'Steve','nombre'=>'Steve']]
         && $res['items'][0]['quantity']==$a && str_contains($res['items'][0]['title'],'Steve'), "Variantes $a + $b + $c = $target");
 }
 verify($quote->calculate([$line('Steve',2),$line('Alex',1,6)],$pickup)['total']==21000,'Otros productos no activan la escala');

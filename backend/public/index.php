@@ -331,6 +331,15 @@ $app->group('/api/v1', function (RouteCollectorProxy $api) use ($config, $auth, 
 
     // ── Dashboard ─────────────────────────────────────────────────────────────
     $api->group('/dashboard', function (RouteCollectorProxy $g) use ($container) {
+        $g->get('/ventas-variantes[/]', function ($req, $res) use ($container) {
+            try {
+                $report = new \App\Services\SalesReport($container->get(PDO::class));
+                return \App\Helpers\Response::success($report->read($req->getQueryParams()))
+                    ->withHeader('Cache-Control', 'private, no-store');
+            } catch (\InvalidArgumentException $e) {
+                return \App\Helpers\Response::error($e->getMessage(), 422);
+            }
+        });
         $g->get('/kpis[/]',    function ($req, $res) use ($container) {
             return $container->get(DashboardController::class)->kpis($req, $res);
         });

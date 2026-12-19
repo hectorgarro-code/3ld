@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/hooks/useAuth'
 import {
+  ChartColumn,
   LayoutDashboard,
   Package,
   Users,
@@ -47,6 +48,7 @@ export const navGroups: NavGroup[] = [
       { to: '/pos', label: 'Venta POS', icon: <CreditCard className="h-5 w-5 shrink-0" /> },
       { to: '/pedidos', label: 'Ventas del local', icon: <Package className="h-5 w-5 shrink-0" />, end: true },
       { to: '/pedidos/tienda', label: 'Pedidos tienda', icon: <Store className="h-5 w-5 shrink-0" /> },
+      { to: '/informes/ventas', label: 'Ventas y variantes', icon: <ChartColumn className="h-5 w-5 shrink-0" /> },
       { to: '/devoluciones', label: 'Cambios y reintegros', icon: <CreditCard className="h-5 w-5 shrink-0" /> },
       { to: '/cobranzas', label: 'Cobranzas', icon: <Wallet className="h-5 w-5 shrink-0" /> },
       { to: '/clientes', label: 'Clientes', icon: <Users className="h-5 w-5 shrink-0" /> },

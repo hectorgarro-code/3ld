@@ -397,7 +397,8 @@ class PedidoRepository
             ]);
 
             $pedidoId = (int) $this->db->lastInsertId();
-            (new PedidosTienda($this->db))->registrar($pedidoId, ($body['origen'] ?? '') === 'pos' ? 'pos' : 'manual');
+            $origen = ($body['origen'] ?? '') === 'pos' ? 'pos' : 'manual';
+            $variantes = [];
 
             $items = $body['items'] ?? [];
             if ($estadoInicial !== 'presupuesto' || ($body['origen'] ?? '') === 'pos') {
@@ -489,11 +490,23 @@ class PedidoRepository
                 ]);
 
                 $itemId = (int) $this->db->lastInsertId();
+                if ($origen === 'pos' && $productoId && !empty($item['selected_piece_ids'])) {
+                    $lookup = $this->db->prepare('SELECT piezas FROM productos WHERE id = ?');
+                    $lookup->execute([$productoId]);
+                    $options = \App\Services\SalesReport::options($lookup->fetchColumn());
+                    $ids = is_array($item['selected_piece_ids']) ? $item['selected_piece_ids'] : [];
+                    $chosen = array_values(array_filter($options, static fn($piece) => in_array($piece['id'], $ids, true)));
+                    if ($chosen && count($chosen) === count($ids)) {
+                        $variantes[$itemId] = ['producto'=>$productoId, 'piezas'=>$chosen];
+                    }
+                }
                 if (in_array($estadoInicial, ['entregado', 'cobrado'], true)) {
                     $this->procesarStockItem($itemId, $estadoInicial);
                 }
             }
 
+            (new PedidosTienda($this->db))->registrar($pedidoId, $origen, null, null,
+                $variantes ? ['variantes'=>$variantes] : null);
             $this->recalcularTotales($pedidoId);
             if ($cobroPos !== null) $cuenta->registrarCobroPos($clienteCuenta, $pedidoId, $cobroPos, $usuarioId);
 

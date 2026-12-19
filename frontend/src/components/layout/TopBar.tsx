@@ -5,6 +5,7 @@ import { useAuthStore } from '@/store/authStore'
 
 const PAGE_TITLES: Record<string, string> = {
   '/': 'Dashboard',
+  '/informes/ventas': 'Informes comerciales',
   '/pedidos': 'Ventas del local',
   '/pedidos/tienda': 'Pedidos tienda',
   '/pedidos/nuevo': 'Nuevo Pedido',

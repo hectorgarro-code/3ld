@@ -575,6 +575,7 @@ export default function PosPage() {
       const itemsPayload: Array<{
         producto_id?: number | null
         descripcion?: string
+        selected_piece_ids?: string[]
         cantidad: number
         precio_unit: number
         costo_unitario?: number
@@ -583,6 +584,10 @@ export default function PosPage() {
         archivo_url?: string
       }> = cart.map((item) => ({
         producto_id: item.producto_id,
+        ...(item.selected_piezas && Object.values(item.selected_piezas).some(Boolean) ? {
+          selected_piece_ids: Object.keys(item.selected_piezas).filter(key => item.selected_piezas?.[key]),
+          descripcion: item.nombre.slice(0, 300),
+        } : {}),
         cantidad: item.cantidad,
         precio_unit: item.precio_unit,
         costo_unitario: item.costo_unitario,

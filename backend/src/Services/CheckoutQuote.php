@@ -99,7 +99,10 @@ final class CheckoutQuote
             if (!is_finite($price) || $price <= 0) throw new InvalidArgumentException('Un producto necesita cotización del taller.');
             $price = round($price, 2);
             $validated[] = ['id'=>(string)$id,'prod_id'=>$id,'title'=>$title,'color'=>mb_substr((string)($item['color'] ?? ''),0,100),
-                'quantity'=>$qty,'unit_price'=>$price,'image'=>empty($product['imagen_url']) ? null : (str_starts_with($product['imagen_url'], 'https://') ? $product['imagen_url'] : 'https://3ld.com.ar/' . ltrim($product['imagen_url'], '/')),'selected_piece_ids'=>$selection];
+                'quantity'=>$qty,'unit_price'=>$price,'image'=>empty($product['imagen_url']) ? null : (str_starts_with($product['imagen_url'], 'https://') ? $product['imagen_url'] : 'https://3ld.com.ar/' . ltrim($product['imagen_url'], '/')),'selected_piece_ids'=>$selection,
+                'variantes'=> $selection ? array_values(array_map(static fn($piece) => [
+                    'id'=>(string)(($piece['id'] ?? '') ?: $piece['nombre']), 'nombre'=>$piece['nombre']
+                ], $selected)) : []];
             $subtotal += (int)round($price * 100) * $qty;
             $weight += max(0, (float)($product['peso_gramos'] ?? 0)) > 0 ? (float)$product['peso_gramos'] * $qty : 120 * $qty;
             $sides = array_map(
