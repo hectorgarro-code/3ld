@@ -7,6 +7,7 @@ import { toast } from '@/store/toastStore'
 import { formatARS } from '@/lib/cost-calculator'
 import api from '@/lib/api'
 import { ProductoFormModal } from '@/components/productos/ProductoFormModal'
+import { MakerWorldImportModal } from '@/components/productos/MakerWorldImportModal'
 import { PosCustomerPicker } from '@/components/pos/PosCustomerPicker'
 import {
   Search,
@@ -125,6 +126,7 @@ export default function PosPage() {
 
   // Modals
   const [isProductoModalOpen, setIsProductoModalOpen] = useState(false)
+  const [isMakerWorldModalOpen, setIsMakerWorldModalOpen] = useState(false)
   const [isNewClienteModalOpen, setIsNewClienteModalOpen] = useState(false)
   const [newClienteNombre, setNewClienteNombre] = useState('')
   const [newClienteTelefono, setNewClienteTelefono] = useState('')
@@ -779,7 +781,7 @@ export default function PosPage() {
       >
         {/* Top Header / Controls */}
         <div className="p-4 border-b border-slate-100 space-y-3 bg-white">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <div className="h-9 w-9 rounded-2xl bg-teal-500/10 text-teal-600 flex items-center justify-center font-black">
                 <ShoppingBag className="h-5 w-5" />
@@ -787,13 +789,23 @@ export default function PosPage() {
               <h1 className="text-lg font-black text-slate-900">Venta POS / Facturar</h1>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
+                type="button"
                 onClick={() => setIsProductoModalOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-2 bg-teal-50 text-teal-700 hover:bg-teal-100 rounded-xl text-xs font-bold transition"
               >
                 <Plus className="h-4 w-4" />
                 <span>Nuevo Producto</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsMakerWorldModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 px-3 py-2 text-xs font-bold text-teal-700 transition-colors hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+              >
+                <Sparkles aria-hidden="true" className="size-4" />
+                Importar de MakerWorld
               </button>
 
               <button
@@ -1777,6 +1789,10 @@ export default function PosPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {isMakerWorldModalOpen && (
+        <MakerWorldImportModal isOpen onClose={() => setIsMakerWorldModalOpen(false)} />
       )}
 
       {/* MODAL ALTA PRODUCTO */}
