@@ -30,6 +30,11 @@ const estadoLabels: Record<PedidoEstado, string> = {
   anulado: 'Anulado',
 }
 
+function montoEnCentavos(item: PedidoItemFlattened) {
+  const monto = Number(item.subtotal) * (1 - (item.pedido_descuento_pct || 0) / 100)
+  return Math.sign(monto) * Math.round(Math.abs(monto) * 100)
+}
+
 type SortKey = 'articulo' | 'nota' | 'cliente' | 'monto' | 'fecha' | 'fecha_est' | 'estado'
 
 export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
@@ -83,8 +88,8 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
         valB = b.cliente_nombre
         break
       case 'monto':
-        valA = Number(a.subtotal)
-        valB = Number(b.subtotal)
+        valA = montoEnCentavos(a)
+        valB = montoEnCentavos(b)
         break
       case 'fecha':
         valA = a.pedido_fecha ? new Date(a.pedido_fecha).getTime() : 0
@@ -129,6 +134,8 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
       toast(err.response?.data?.message || 'Error al actualizar estados en lote', 'error')
     }
   }
+
+  const totalCentavos = items.reduce((suma, item) => suma + montoEnCentavos(item), 0)
 
   return (
     <div className="w-full">
@@ -283,7 +290,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                   <td className="px-4 py-3 print:px-2 print:py-1.5 text-slate-800 font-mono">
                     <div className="flex flex-col">
                       <span className={cn(item.pedido_descuento_pct && item.pedido_descuento_pct > 0 ? "text-primary font-bold" : "")}>
-                        {formatARS(Number(item.subtotal) * (1 - (item.pedido_descuento_pct || 0) / 100))}
+                        {formatARS(montoEnCentavos(item) / 100)}
                       </span>
                       {item.pedido_descuento_pct && item.pedido_descuento_pct > 0 ? (
                         <span className="text-[10px] text-brand-purple line-through opacity-70 print:hidden">
@@ -372,6 +379,15 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
               )
             })}
           </tbody>
+          <tfoot className="border-t border-slate-200 bg-slate-50 text-slate-800 print:table-row-group">
+            <tr className="print:break-inside-avoid">
+              <th colSpan={4} scope="row" className="px-4 py-3 text-right font-bold print:hidden">Total del listado</th>
+              <th colSpan={3} scope="row" className="hidden px-2 py-1.5 text-right font-bold print:table-cell">Total del listado</th>
+              <td className="px-4 py-3 font-bold tabular-nums print:px-2 print:py-1.5">{formatARS(totalCentavos / 100)}</td>
+              <td colSpan={4} className="print:hidden" />
+              <td colSpan={3} className="hidden print:table-cell" />
+            </tr>
+          </tfoot>
         </table>
       </div>
 

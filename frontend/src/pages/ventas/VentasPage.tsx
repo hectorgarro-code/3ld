@@ -79,13 +79,16 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
   const nombreVista = vista === 'producto' ? 'Por Producto' : vista === 'pedido' ? 'Por Pedido' : 'Producción consolidada'
   const totalItems = vista === 'pedido' ? pedidosQuery.data?.data.length : vista === 'produccion' ? produccionQuery.data?.data.length : itemsQuery.data?.data.length
   const consultaVentas = vista === 'pedido' ? pedidosQuery : itemsQuery
-  const saldoEntregado = consultaVentas.data?.meta.saldo_entregado
+  const totalPedidos = (pedidosQuery.data?.data ?? []).reduce(
+    (suma, pedido) => suma + Math.sign(Number(pedido.total)) * Math.round(Math.abs(Number(pedido.total)) * 100),
+    0,
+  )
   const filtrosImpresion = produccion ? filtroProduccion : estadosVentas
   const clientesImpresion = produccion ? clientesProduccion : ventasClientes
 
 
   return (
-    <div className="relative space-y-4 pb-4 print:space-y-2 print:pb-0 print:w-full">
+    <div className="relative space-y-4 pb-4 lg:pb-24 print:space-y-2 print:!pb-0 print:w-full">
       {/* Estilos específicos de impresión en A4 Horizontal */}
       <style>{`
         @media print {
@@ -130,7 +133,7 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
         </div>
         <div className="text-right text-[10px] text-slate-500 font-mono">
           <p>Fecha: {new Date().toLocaleDateString('es-AR')} {new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</p>
-          <p>Total ítems: {totalItems ?? 0}</p>
+          <p>{vista === 'pedido' ? 'Pedidos' : 'Artículos'}: {totalItems ?? 0}</p>
         </div>
       </div>
 
@@ -257,10 +260,10 @@ export default function VentasPage({ produccion = false }: { produccion?: boolea
           </div>
         )
       )}
-      {!produccion && saldoEntregado !== undefined && (
+      {!produccion && consultaVentas.data && (vista === 'pedido' || totalItems === 0) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-800 print:break-inside-avoid print:rounded-none">
-          <span>Saldo por cobrar de lo entregado</span>
-          <strong className="tabular-nums">{formatARS(saldoEntregado / 100)}</strong>
+          <span>Total del listado</span>
+          <strong className="tabular-nums">{formatARS(vista === 'pedido' ? totalPedidos / 100 : 0)}</strong>
         </div>
       )}
     </div>
