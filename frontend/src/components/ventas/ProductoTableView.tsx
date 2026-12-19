@@ -334,7 +334,7 @@ export function ProductoTableView({ items }: { items: PedidoItemFlattened[] }) {
                     )}>
                       {estadoLabels[item.estado_operativo ?? item.estado ?? 'presupuesto'] || item.estado}
                     </span>
-                    <EstadoCobranza cobranza={item.cobranza} />
+                    <EstadoCobranza ocultarPendiente cobranza={item.cobranza} />
                   </td>
                   <td className="px-4 py-3 text-right print:hidden" onClick={e => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1.5">

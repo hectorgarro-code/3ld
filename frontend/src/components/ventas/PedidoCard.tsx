@@ -113,7 +113,7 @@ export function PedidoCard({ pedido }: { pedido: Pedido }) {
 
         <div className="flex items-center justify-between pt-1">
           <p className="text-lg font-black text-primary">{formatARS(pedido.total)}</p>
-          <EstadoCobranza cobranza={pedido.cobranza} />
+          <EstadoCobranza ocultarPendiente cobranza={pedido.cobranza} />
           {pedido.cliente_id > 0 && sePuedeCobrar(pedido.estado, pedido.cobranza?.saldo, pedido.mercadopago_status) && (
             <button type="button" className="rounded-lg px-2 py-1 text-xs font-bold text-primary print:hidden"
               onClick={event => { event.stopPropagation(); abrirCobro({ clienteId: pedido.cliente_id, pedidoId: pedido.id }) }}>Cobrar</button>
