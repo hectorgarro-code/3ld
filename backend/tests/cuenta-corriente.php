@@ -196,6 +196,93 @@ try {
     $web = array_column($repo->findAllItems($filtro, 30, 0)['data'], null, 'id')[90];
     check($web['estado_operativo'] === 'aprobado' && $web['cobranza']['estado'] === 'cobrado',
         'Un cobro histórico web sin fecha de entrega sigue pendiente de trabajo');
+    $db->exec("INSERT INTO usuarios (id,nombre,email,password) VALUES (8,'Operador de prueba','caja@example.test','fixture')");
+    $db->exec("INSERT INTO clientes (id,nombre) VALUES (4,'Anticipos de prueba')");
+    $db->exec("INSERT INTO pedidos (id,numero_pedido,cliente_id,estado,total,created_at,impuesto_pct) VALUES
+        (200,'TEST-200',4,'en_produccion',100,'2026-01-01',0),
+        (201,'TEST-201',4,'aprobado',100,'2026-01-02',0),
+        (202,'TEST-202',4,'entregado',100,'2026-01-03',0)");
+    $db->exec("INSERT INTO pedido_items (id,pedido_id,descripcion,estado,precio_unit,subtotal) VALUES
+        (200,200,'Primer pedido','en_produccion',100,100),
+        (201,201,'Segundo pedido','aprobado',100,100),
+        (202,202,'Entrega pendiente de cobro','entregado',100,100)");
+    $cuenta->abrir(4, [202 => ['original' => 10000, 'saldo' => 10000]], 8);
+    $aFavor = ['clave'=>'cd8f6ce3-d91a-4602-938a-77d95e7fdb48', 'importe'=>25000,
+        'fecha'=>'2026-02-01', 'medio'=>'transferencia', 'automatico'=>false];
+    $anticipoCobro = $cuenta->cobrar(4, $aFavor + ['preview' => true], 8);
+    $cuenta->cobrar(4, $aFavor + ['confirmacion' => $anticipoCobro['confirmacion']], 8);
+    foreach ([[200=>10001], [200=>10000,201=>10000,202=>5001], [999=>1], [201=>0], []] as $invalida) {
+        try {
+            $cuenta->anticipar(4, ['preview'=>true, 'directas'=>$invalida]);
+            throw new RuntimeException('Se aceptó una selección inválida');
+        } catch (DomainException) {
+            check(true, 'Se rechaza la aplicación de crédito inválida');
+        }
+    }
+    $parcial = ['directas'=>[201=>4000]];
+    $vista = $cuenta->anticipar(4, $parcial + ['preview'=>true]);
+    check($vista['aplicaciones'] === [201=>4000] && $vista['a_favor'] === 21000,
+        'Anticipo parcial sin cubrir otra entrega');
+    $mixta = ['directas'=>[201=>4000,202=>2501]];
+    $vista = $cuenta->anticipar(4, $mixta + ['preview'=>true]);
+    $mixta['confirmacion'] = $vista['confirmacion'];
+    $cuenta->anticipar(4, $mixta);
+    $res = $cuenta->resumen(4);
+    $porId = array_column($res['lineas'], null, 'id');
+    check(count($res['cobros']) === 1 && $res['a_favor'] === 18499 &&
+        $porId[201]['saldo'] === 6000 && $porId[202]['saldo'] === 7499, 'Aplicación mixta sin duplicar ingresos');
+    try {
+        $cuenta->anticipar(4, $mixta);
+        throw new RuntimeException('Se duplicó una aplicación');
+    } catch (DomainException) {
+        check(true, 'Se rechaza una confirmación repetida');
+    }
+    $db->exec("DELETE FROM cc_imputaciones WHERE item_id IN (201,202)");
+    $combinado = ['clave'=>'12af3ce3-d91a-4602-938a-77d95e7fdb48', 'importe'=>1501,
+        'credito'=>4000, 'directas'=>[201=>5501], 'fecha'=>'2026-02-01', 'medio'=>'efectivo'];
+    $vista = $cuenta->cobrar(4, $combinado + ['preview'=>true], 8);
+    check($vista['a_favor'] === 21000 && $vista['ingreso'] === 1501 && $vista['aplicaciones'] === [201=>5501],
+        'Vista previa de pago parcial combinado');
+    $combinado['confirmacion'] = $vista['confirmacion'];
+    foreach ([['medio'=>'transferencia'], ['credito'=>5000], ['directas'=>[201=>5500]],
+        ['credito'=>25001, 'directas'=>[200=>10000,201=>10000,202=>6502]]] as $cambio) {
+        try {
+            $cuenta->cobrar(4, $cambio + $combinado, 8);
+            throw new RuntimeException('Se aceptó un pago combinado inválido');
+        } catch (DomainException) {
+            check($cuenta->resumen(4)['a_favor'] === 25000, 'El pago rechazado conserva el crédito');
+        }
+    }
+    $nuevo = $cuenta->cobrar(4, $combinado, 8);
+    $repetido = $cuenta->cobrar(4, $combinado, 8);
+    $res = $cuenta->resumen(4);
+    $porId = array_column($res['lineas'], null, 'id');
+    check($nuevo === $repetido && count($res['cobros']) === 2 && $res['a_favor'] === 21000 &&
+        array_sum(array_column($res['cobros'], 'importe')) === 26501 && $porId[201]['saldo'] === 4499,
+        'Pago combinado parcial sin duplicar crédito ni ingreso al reintentar');
+    $db->exec("DELETE FROM cc_imputaciones WHERE item_id=201");
+    $db->prepare('DELETE FROM cc_cobros WHERE id=?')->execute([$nuevo['id']]);
+    $manual = $cuenta->anticipar(4, ['preview'=>true, 'items'=>[201]]);
+    $auto = $cuenta->anticipar(4, ['preview'=>true]);
+    $soloEntregados = $cuenta->anticipar(4, ['preview'=>true, 'items'=>[]]);
+    check($soloEntregados['aplicaciones'] === [202=>10000] && $soloEntregados['a_favor'] === 15000,
+        'Se puede aplicar solo a entregas y conservar el excedente de crédito');
+    check($manual['aplicaciones'] === [202=>10000, 201=>10000] && $manual['a_favor'] === 5000
+        && $auto['orden_imputacion'] === [202, 200, 201] && $auto['aplicaciones'][201] === 5000
+        && $cuenta->resumen(4)['a_favor'] === 25000,
+        'Vista previa prioriza entregados, luego antigüedad o selección manual, sin movimientos');
+    $cuenta->anticipar(4, ['items'=>[201], 'confirmacion'=>$manual['confirmacion']]);
+    $estado = $cuenta->resumen(4);
+    $lineas = array_column($estado['lineas'], null, 'id');
+    check(count($estado['cobros']) === 1 && $estado['a_favor'] === 5000
+        && $lineas[201]['aplicado'] === 10000 && $lineas[201]['estado'] === 'aprobado'
+        && $lineas[200]['aplicado'] === 0, 'El anticipo aprovecha el recibo existente y conserva el estado operativo');
+    try {
+        $cuenta->anticipar(4, ['confirmacion'=>$auto['confirmacion']]);
+        throw new RuntimeException('Un reparto vencido quedó confirmado');
+    } catch (DomainException) {
+        check($cuenta->resumen(4)['a_favor'] === 5000, 'Un reparto vencido no modifica el saldo');
+    }
 } finally {
     $server->exec('DROP DATABASE ' . $name);
 }

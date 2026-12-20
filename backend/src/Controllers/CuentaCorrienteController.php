@@ -32,6 +32,9 @@ final class CuentaCorrienteController
             if ($accion === 'cobrar') {
                 return Response::success($cuenta->cobrar($clienteId, $body, $usuario));
             }
+            if ($accion === 'anticipar') {
+                return Response::success($cuenta->anticipar($clienteId, $body))->withHeader('Cache-Control', 'private, no-store');
+            }
             if ($accion === 'abrir') $cuenta->abrir($clienteId, (array) ($body['saldos'] ?? []), $usuario);
             if ($accion === 'credito') $cuenta->aplicarCredito($clienteId);
             if ($accion === 'revertir') $cuenta->revertir($clienteId, $cobroId, (string) ($body['motivo'] ?? ''), $usuario);

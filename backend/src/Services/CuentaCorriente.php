@@ -130,7 +130,7 @@ final class CuentaCorriente
         $imputaciones = self::imputacionesSql('i');
         $stmt = $this->db->prepare("SELECT i.id, i.pedido_id, p.numero_pedido, i.estado,
             COALESCE(NULLIF(i.descripcion, ''), producto.nombre, 'Artículo') AS descripcion,
-            COALESCE(e.fecha, p.fecha_entrega_real, p.created_at) AS fecha,
+            COALESCE(e.fecha, p.fecha_entrega_real, p.created_at) AS fecha, p.created_at AS fecha_pedido,
             {$importe} AS importe,
             COALESCE(s.pagado_previo, 0) + {$imputaciones} AS aplicado
             FROM pedido_items i JOIN pedidos p ON p.id = i.pedido_id
@@ -296,8 +296,41 @@ final class CuentaCorriente
             $apertura = !$this->activa($clienteId);
             if ($apertura && !$usarSaldosActuales) throw new DomainException('Primero confirmá el saldo inicial del cliente.');
             $lineas = $this->lineas($clienteId, !$preview);
-            $resultado = self::repartir($lineas, $importe, $directas, $automatico);
+            $credito = $body['credito'] ?? 0;
+            if (!is_int($credito) || $credito < 0 || $credito > 999999999999 ||
+                ($credito && ($apertura || $automatico || !in_array($medio, ['efectivo', 'transferencia'], true)))) {
+                throw new DomainException('Revisá el saldo a favor y el medio de pago de la diferencia.');
+            }
+            $resultado = self::repartir($lineas, $importe + $credito, $directas, $automatico);
+            $dineroNuevo = $resultado['aplicaciones'];
+            $asignaciones = [];
+            if ($credito) {
+                if ($resultado['a_favor'] !== 0 || count($directas) > 500) {
+                    throw new DomainException('Distribuí el total del pago combinado entre los artículos.');
+                }
+                $pendiente = $credito;
+                $conSaldo = [];
+                foreach ($directas as $id => $monto) {
+                    if (!$pendiente) break;
+                    $parte = min($pendiente, $monto);
+                    $conSaldo[$id] = $parte;
+                    $pendiente -= $parte;
+                    $dineroNuevo[$id] -= $parte;
+                    if (!$dineroNuevo[$id]) unset($dineroNuevo[$id]);
+                }
+                $creditos = $this->creditosDisponibles($clienteId);
+                if (array_sum(array_column($creditos, 'saldo')) < $credito) {
+                    throw new DomainException('El saldo a favor disponible es insuficiente.');
+                }
+                [$asignaciones, , $resto] = self::distribuirCredito($creditos, $conSaldo);
+                $resultado['a_favor'] = $resto;
+                $resultado['credito'] = $credito;
+                $resultado['ingreso'] = $importe;
+            }
             $version = [$clave, $importe, $medio, $fecha, $referencia, $resultado];
+            if ($credito) {
+                $version[] = [$clienteId, $asignaciones, array_intersect_key($lineas, $directas)];
+            }
             if ($usarSaldosActuales) {
                 $version[] = $apertura ? array_map(static fn($linea) => [$linea['estado'], $linea['saldo']], $lineas) : null;
             }
@@ -308,7 +341,10 @@ final class CuentaCorriente
             $this->db->prepare('INSERT INTO cc_cobros (cliente_id, clave, importe, medio, fecha, referencia, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
                 ->execute([$clienteId, $clave, $importe, $medio, $fecha, $referencia, $usuario]);
             $id = (int) $this->db->lastInsertId();
-            $this->guardarImputaciones($id, $resultado['aplicaciones'], $lineas);
+            foreach ($asignaciones as $origen => $partes) {
+                $this->guardarImputaciones((int) $origen, $partes, $lineas);
+            }
+            $this->guardarImputaciones($id, $dineroNuevo, $lineas);
             return ['id' => $id];
         };
         return $preview ? $procesar() : $this->operar($clienteId, $procesar);
@@ -344,14 +380,89 @@ final class CuentaCorriente
         foreach ($aplicaciones as $item => $monto) $stmt->execute([$cobro, $item, $lineas[$item]['pedido_id'], $monto]);
     }
 
+    private function creditosDisponibles(int $clienteId): array
+    {
+        $stmt = $this->db->prepare("SELECT c.id, c.importe - COALESCE((SELECT SUM(i.importe)
+            FROM cc_imputaciones i WHERE i.cobro_id = c.id), 0) AS saldo
+            FROM cc_cobros c WHERE c.cliente_id = ? AND c.revertido IS NULL
+            HAVING saldo > 0 ORDER BY c.fecha, c.id");
+        $stmt->execute([$clienteId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    // Cada parte conserva el cobro de origen, empezando por el crédito más antiguo.
+    private static function distribuirCredito(array $creditos, array $objetivos): array
+    {
+        $asignaciones = $detalle = [];
+        $resto = array_sum(array_column($creditos, 'saldo'));
+        foreach ($creditos as $credito) {
+            $saldo = (int) $credito['saldo'];
+            foreach ($objetivos as $id => $objetivo) {
+                if (!$saldo) break;
+                if (!$objetivo) continue;
+                $parte = min($objetivo, $saldo);
+                $objetivos[$id] -= $parte;
+                $saldo -= $parte;
+                $resto -= $parte;
+                $asignaciones[$credito['id']][$id] = $parte;
+                $detalle[$id] = ($detalle[$id] ?? 0) + $parte;
+            }
+        }
+        return [$asignaciones, $detalle, $resto];
+    }
+
+    public function anticipar(int $clienteId, array $body): array
+    {
+        $preview = ($body['preview'] ?? false) === true;
+        $items = $body['items'] ?? null;
+        if ($items !== null && (!is_array($items) || count($items) > 500)) {
+            throw new DomainException('La selección de artículos no es válida.');
+        }
+        foreach ($items ?? [] as $id) if (!is_int($id) || $id <= 0) throw new DomainException('Hay un artículo inválido.');
+        $procesar = function () use ($clienteId, $items, $body, $preview) {
+            if (!$this->activa($clienteId)) throw new DomainException('La cuenta corriente todavía no está activa.');
+            $creditos = $this->creditosDisponibles($clienteId);
+            $lineas = $this->lineas($clienteId, !$preview);
+            $pendientes = array_filter($lineas, static fn($linea) =>
+                $linea['saldo'] > 0 && in_array($linea['estado'], ['aprobado','en_produccion','terminado'], true));
+            uasort($pendientes, static fn($a, $b) =>
+                [$a['fecha_pedido'], $a['pedido_id'], $a['id']] <=> [$b['fecha_pedido'], $b['pedido_id'], $b['id']]);
+            foreach ($items ?? [] as $id) if (!isset($pendientes[$id])) {
+                throw new DomainException('Cambió el saldo o el estado de un artículo. Revisá la selección.');
+            }
+            $destinos = array_filter($lineas, static fn($linea) => $linea['saldo'] > 0 && $linea['estado'] === 'entregado')
+                + ($items === null ? $pendientes : array_intersect_key($pendientes, array_flip($items)));
+            $disponible = array_sum(array_column($creditos, 'saldo'));
+            if (array_key_exists('directas', $body)) {
+                $directas = $body['directas'];
+                if ($items !== null || !is_array($directas) || !$directas || count($directas) > 500) {
+                    throw new DomainException('Revisá los artículos elegidos para aplicar el saldo.');
+                }
+                self::repartir($lineas, $disponible, $directas, false);
+                $destinos = array_intersect_key($lineas, $directas);
+                foreach ($directas as $id => $monto) {
+                    $destinos[$id]['saldo_original'] = $lineas[$id]['saldo'];
+                    $destinos[$id]['saldo'] = $monto;
+                }
+            }
+            $objetivos = array_map(static fn($linea) => $linea['saldo'], $destinos);
+            [$asignaciones, $detalle, $resto] = self::distribuirCredito($creditos, $objetivos);
+            if (!$asignaciones) throw new DomainException('No hay saldo a favor disponible para aplicar a los artículos seleccionados.');
+            $firma = hash('sha256', json_encode([$clienteId, $asignaciones, $destinos, $disponible], JSON_THROW_ON_ERROR));
+            if ($preview) return ['aplicaciones' => $detalle, 'orden_imputacion' => array_keys($detalle),
+                'aplicado' => $disponible - $resto, 'a_favor' => $resto, 'confirmacion' => $firma];
+            if (($body['confirmacion'] ?? '') !== $firma) throw new DomainException('Cambió el reparto. Volvé a revisar la vista previa.');
+            foreach ($asignaciones as $cobro => $aplicaciones) $this->guardarImputaciones((int) $cobro, $aplicaciones, $lineas);
+            return ['aplicado' => $disponible - $resto, 'a_favor' => $resto];
+        };
+        return $preview ? $procesar() : $this->operar($clienteId, $procesar);
+    }
+
     public function aplicarCredito(int $clienteId): void
     {
         if (!$this->activa($clienteId)) return;
         $aplicar = function () use ($clienteId) {
-            $stmt = $this->db->prepare("SELECT c.id, c.importe - COALESCE((SELECT SUM(i.importe) FROM cc_imputaciones i WHERE i.cobro_id = c.id), 0) AS saldo
-                FROM cc_cobros c WHERE c.cliente_id = ? AND c.revertido IS NULL ORDER BY c.fecha, c.id");
-            $stmt->execute([$clienteId]);
-            $creditos = array_filter($stmt->fetchAll(PDO::FETCH_ASSOC), fn($cobro) => (int) $cobro['saldo'] > 0);
+            $creditos = $this->creditosDisponibles($clienteId);
             if (!$creditos) return;
             $lineas = $this->lineas($clienteId, true);
             foreach ($creditos as $cobro) {

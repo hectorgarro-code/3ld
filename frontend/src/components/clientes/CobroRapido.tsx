@@ -75,7 +75,7 @@ function CobroDialog({ destino, cerrar }: { destino: DestinoCobro; cerrar: () =>
       </>}
       {clienteId && !destino.clienteId && <button type="button" onClick={() => setClienteId(undefined)} className="text-sm font-semibold text-primary">Cambiar cliente</button>}
       {clienteId && <CuentaCorrientePanel key={clienteId} clienteId={clienteId} abrirCobro compacto
-        pedidoId={destino.pedidoId} itemId={destino.itemId} onCancelar={cerrar} onCobrado={() => { toast('Cobro registrado', 'success'); cerrar() }} />}
+        pedidoId={destino.pedidoId} itemId={destino.itemId} onCancelar={cerrar} onCobrado={mensaje => { toast(mensaje, 'success'); cerrar() }} />}
     </div>
   </dialog>
 }

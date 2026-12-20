@@ -358,6 +358,7 @@ $app->group('/api/v1', function (RouteCollectorProxy $api) use ($config, $auth, 
             $cc->get('', fn($req, $res, $args) => $atender($req, $args, 'listar'));
             $cc->post('/apertura', fn($req, $res, $args) => $atender($req, $args, 'abrir'));
             $cc->post('/cobros', fn($req, $res, $args) => $atender($req, $args, 'cobrar'));
+            $cc->post('/anticipos', fn($req, $res, $args) => $atender($req, $args, 'anticipar'));
             $cc->post('/aplicar-credito', fn($req, $res, $args) => $atender($req, $args, 'credito'));
             $cc->post('/cobros/{cobro}/reversion', fn($req, $res, $args) => $atender($req, $args, 'revertir'));
         });
